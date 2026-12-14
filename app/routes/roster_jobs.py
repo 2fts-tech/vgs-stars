@@ -82,7 +82,7 @@ async def sync_people() -> SyncPeopleResponse:
 
 @router.post("/reminders", response_model=RemindersResponse)
 async def send_reminders() -> RemindersResponse:
-    """Email today's reminders and freeze-day admin summaries in one batch.
+    """Email reminders, TBC check-ins and freeze-day admin summaries in one batch.
 
     Returns:
         The reminders and admin summaries sent today.
@@ -92,7 +92,9 @@ async def send_reminders() -> RemindersResponse:
     """
     today = roster_months.uk_today()
     reminders, summaries = await roster_reminders.plan(today)
-    await _send(reminders, summaries, today, f"batch-roster-reminders/{today}")
+    check_ins = await roster_reminders.check_ins(today)
+    key = f"batch-roster-reminders/{today}"
+    await _send(reminders, summaries, check_ins, today, key)
     return RemindersResponse(
         reminders=[r.person_id for r in reminders],
         admin_summaries=[AdminSummaryResponse.model_validate(s) for s in summaries],
@@ -115,20 +117,22 @@ async def send_opened(request: SendOpenedRequest) -> None:
     )
     # A month brought back emails again but a second go never doubles up
     key = f"batch-roster-opened/{request.grid_id}/{request.opened_at}"
-    await _send(reminders, [], today, key)
+    await _send(reminders, [], [], today, key)
 
 
 async def _send(
     reminders: list[roster_reminders.Reminder],
     summaries: list[roster_reminders.AdminSummary],
+    check_ins: list[roster_reminders.CheckIn],
     today: date,
     idempotency_key: str,
 ) -> None:
-    """Email reminders and admin summaries in one batch.
+    """Email reminders, TBC check-ins and admin summaries in one batch.
 
     Args:
         reminders: Who to remind about their blank dates.
         summaries: Freeze-day lists for the admins.
+        check_ins: Who to nudge about TBC dates due an answer today.
         today: Today in the UK, to count the days to each freeze.
         idempotency_key: Stops a rerun sending the same emails twice.
 
@@ -140,6 +144,10 @@ async def _send(
         for r in reminders
     ]
     recipients = [r.person_id for r in reminders]
+    # A separate nudge for each person whose TBC dates are due today
+    for c in check_ins:
+        emails.append(email_service.roster_tbc_email(c.email, c.name, c.rank, c.dates))
+        recipients.append(c.person_id)
     for summary in summaries:
         for address in summary.admin_emails:
             emails.append(

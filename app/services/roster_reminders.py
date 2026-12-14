@@ -7,7 +7,7 @@ from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from app.config import ROSTER_REMINDER_EVERY_DAYS, ROSTER_TIMEZONE
-from app.models.roster import Role
+from app.models.roster import Role, Status
 from app.services import roster_auth, roster_availability, roster_courses, roster_months
 
 logger = logging.getLogger(__name__)
@@ -40,6 +40,17 @@ class AdminSummary:
     person_ids: list[str]
     missing: list[tuple[str, int]]
     admin_emails: list[str]
+
+
+@dataclass(frozen=True)
+class CheckIn:
+    """A person with TBC dates they said they would firm up by today."""
+
+    person_id: str
+    name: str
+    rank: str | None
+    email: str
+    dates: list[tuple[date, str | None]]
 
 
 def is_due(today: date, opened: datetime | None) -> bool:
@@ -156,3 +167,42 @@ async def plan(
             )
         )
     return reminders, summaries
+
+
+async def check_ins(today: date) -> list[CheckIn]:
+    """Find everyone with a TBC they said they would firm up by today.
+
+    Args:
+        today: Today in the UK.
+
+    Returns:
+        One check-in per person, listing each due TBC date and its comment.
+    """
+    months = await roster_months.get_months(set(await roster_months.list_months()))
+    grids = [*months, *await roster_courses.list_courses()]
+    # Only dates still to come can be firmed up
+    dates = sorted({day for grid in grids for day in grid.dates if day > today})
+    people = await roster_auth.list_people()
+    answers = await roster_availability.read_dates(
+        dates, [person.person_id for person in people]
+    )
+    found = []
+    for person in people:
+        entries, pending = answers.get(person.person_id, ({}, {}))
+        # A change waiting on an admin means they already made up their mind
+        due = [
+            (date.fromisoformat(day), entry.comment)
+            for day, entry in sorted(entries.items())
+            if entry.status == Status.TBC
+            and entry.check_by == today
+            and day not in pending
+        ]
+        if not due:
+            continue
+        if not person.email:
+            logger.info("Check-in due but no email: person %s", person.person_id)
+            continue
+        found.append(
+            CheckIn(person.person_id, person.name, person.rank, person.email, due)
+        )
+    return found

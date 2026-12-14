@@ -555,6 +555,36 @@ def roster_reminder_email(
     )
 
 
+def roster_tbc_email(
+    to: str, name: str, rank: str | None, dates: Sequence[tuple[date, str | None]]
+) -> resend.Emails.SendParams:
+    """Build the nudge for someone whose TBC dates were due an answer today.
+
+    Args:
+        to: Their address.
+        name: Their name.
+        rank: Their rank, if STARS has one.
+        dates: Each TBC date in order and the comment left on it.
+
+    Returns:
+        Resend send parameters.
+    """
+    total = _count(len(dates), "date")
+    ask = "Please change each TBC to Y, N or C."
+    # Greyed out when they left no comment so the column never looks broken
+    none = _Html('<span class="muted">None</span>')
+    rows = [[_day(day), _chip(Status.TBC, None), note or none] for day, note in dates]
+    return _roster_email(
+        to,
+        "VGS Roster: Don't forget your TBC dates",
+        _greeting(name, rank),
+        f"<p>You said you would know about <strong>{total}</strong> by today. "
+        f"{ask}</p>" + _table(["Date", "Answer", "Your comment"], rows),
+        [f"Don't forget your TBC dates: {_dates([day for day, _ in dates])}. {ask}"],
+        "Update my answers",
+    )
+
+
 def roster_missing_email(
     to: str, title: str, missing: list[tuple[str, int]]
 ) -> resend.Emails.SendParams:

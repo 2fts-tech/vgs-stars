@@ -17,7 +17,7 @@ from app.config import (
     ROSTER_PEOPLE_COLLECTION,
     STARS_ORG_UNIT_ID,
 )
-from app.services import database, roster_availability
+from app.services import database, roster_availability, roster_months
 from tests.conftest import (
     ADMIN_EMAIL,
     ADMIN_ID,
@@ -38,6 +38,8 @@ MONTH = "2027-03"
 SATURDAY = "2027-03-06"
 SUNDAY = "2027-03-07"
 WEEKDAY = "2027-03-10"
+# Pretend today is this day so these tests still pass next year
+PINNED = date(2027, 2, 27)
 
 
 def _open_month(store, freeze_at: date) -> None:
@@ -71,6 +73,29 @@ def frozen_month(seed):
     """The same month, already frozen."""
     _open_month(seed, date.today() - timedelta(days=1))
     return seed
+
+
+@pytest.fixture
+def pinned_month(seed, mocker):
+    """The same month still open, with today pinned a week before it."""
+    mocker.patch.object(roster_months, "uk_today", return_value=PINNED)
+    _open_month(seed, date(2027, 3, 6))
+    return seed
+
+
+def _put(client, auth, **body) -> int:
+    """Save the member's Saturday and say how it went.
+
+    Args:
+        client: The test client.
+        auth: The caller's Authorization header.
+        **body: The fields to send, leaving out any not given.
+
+    Returns:
+        The HTTP status code.
+    """
+    url = f"/roster/people/{MEMBER_ID}/days/{SATURDAY}"
+    return client.put(url, json=body, headers={**HEADERS, **auth}).status_code
 
 
 def _set(
@@ -202,6 +227,40 @@ def test_setting_your_own_date_shows_up_on_the_grid(client, member_auth):
     assert row["entries"][SATURDAY]["comment"] == "Work"
     assert row["entries"][SATURDAY]["updatedByName"] == MEMBER_NAME
     assert SUNDAY not in row["entries"]
+
+
+@pytest.mark.usefixtures("pinned_month")
+def test_a_check_by_date_needs_tbc_and_lands_before_the_date(client, member_auth):
+    """Only a TBC takes a check-by date and only from tomorrow to the eve of the day."""
+    assert _put(client, member_auth, status="Y", checkBy="2027-03-01") == 422
+    assert _put(client, member_auth, status="TBC", checkBy=SATURDAY) == 422
+    assert _put(client, member_auth, status="TBC", checkBy=PINNED.isoformat()) == 422
+    assert _put(client, member_auth, status="TBC", checkBy="2027-03-01") == 200
+    # A new date on the same TBC still counts as a change worth saving
+    assert _put(client, member_auth, status="TBC", checkBy="2027-03-05") == 200
+    assert _row(client, MEMBER_ID)["entries"][SATURDAY]["checkBy"] == "2027-03-05"
+
+
+@pytest.mark.usefixtures("pinned_month")
+def test_a_quick_edit_keeps_the_check_by_date(client, member_auth, admin_auth, mocker):
+    """Leaving the date out keeps it and only null or a new answer clears it."""
+    assert _put(client, member_auth, status="TBC", checkBy="2027-02-28") == 200
+    # An admin tidying the comment must not wipe their nudge
+    assert _put(client, admin_auth, status="TBC", comment="Shift") == 200
+    assert _row(client, MEMBER_ID)["entries"][SATURDAY]["checkBy"] == "2027-02-28"
+
+    # On the nudge day the old date can come back with a new comment
+    mocker.patch.object(roster_months, "uk_today", return_value=date(2027, 2, 28))
+    body = {"status": "TBC", "comment": "Late", "checkBy": "2027-02-28"}
+    assert _put(client, member_auth, **body) == 200
+    entry = _row(client, MEMBER_ID)["entries"][SATURDAY]
+    assert (entry["comment"], entry["checkBy"]) == ("Late", "2027-02-28")
+
+    assert _put(client, member_auth, status="TBC", checkBy=None) == 200
+    assert _row(client, MEMBER_ID)["entries"][SATURDAY]["checkBy"] is None
+    assert _put(client, member_auth, status="TBC", checkBy="2027-03-01") == 200
+    assert _put(client, member_auth, status="Y") == 200
+    assert _row(client, MEMBER_ID)["entries"][SATURDAY]["checkBy"] is None
 
 
 @pytest.mark.usefixtures("open_month")
@@ -502,6 +561,23 @@ def test_approving_writes_the_answer_once(client, admin_auth, member_auth):
     assert _changes(client, "pending") == []
 
 
+def test_an_approved_tbc_keeps_its_check_by_date(
+    client, seed, admin_auth, member_auth, mocker
+):
+    """A TBC that waited on an admin still carries its nudge day once approved."""
+    mocker.patch.object(roster_months, "uk_today", return_value=PINNED)
+    _open_month(seed, date(2027, 2, 1))
+    assert _set(client, admin_auth, MEMBER_ID, SATURDAY, "Y").status_code == 200
+    body = {"status": "TBC", "comment": "Shift", "checkBy": "2027-03-01"}
+    url = f"/roster/people/{MEMBER_ID}/days/{SATURDAY}"
+    response = client.put(url, json=body, headers={**HEADERS, **member_auth})
+    assert response.json()["applied"] is False, response.text
+
+    url = f"/roster/changes/{response.json()['changeId']}/approve"
+    assert client.post(url, headers=admin_auth).status_code == 200
+    assert _row(client, MEMBER_ID)["entries"][SATURDAY]["checkBy"] == "2027-03-01"
+
+
 @pytest.mark.usefixtures("frozen_month")
 def test_rejecting_leaves_the_answer_and_needs_a_reason(
     client, admin_auth, member_auth
@@ -562,7 +638,7 @@ def test_two_admins_deciding_at_once_only_one_wins(client, admin_auth, member_au
     # The race runs on its own event loop, so it needs its own Firestore client.
     database._client = None  # pylint: disable=protected-access
 
-    async def both() -> list:
+    async def both() -> tuple:
         """Decide the same change twice, at the same time."""
         return await asyncio.gather(
             roster_availability.decide(

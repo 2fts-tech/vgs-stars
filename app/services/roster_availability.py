@@ -18,6 +18,7 @@ from app.models.roster import (
     RosterChange,
     RosterEntry,
     RosterPending,
+    Status,
 )
 from app.services import database, roster_months
 
@@ -28,6 +29,10 @@ class PendingExists(Exception):
 
 class ReasonRequired(Exception):
     """A change after the freeze was asked for without saying why."""
+
+
+class CheckByOutOfRange(Exception):
+    """A new check-by date is not between tomorrow and the eve of the day."""
 
 
 class UnknownChange(Exception):
@@ -140,12 +145,13 @@ async def save(
     *,
     needs_approval: bool,
     week: bool,
+    keep_check_by: bool,
 ) -> tuple[str | None, bool]:
     """Write one person's answer, or ask an admin to approve it.
 
     A change of answer that needs approval becomes a pending change. A blank
-    being filled, or only the comment changing, lands straight away. A write
-    that lands closes any pending change on that date as superseded.
+    being filled, or only the comment or check-by date changing, lands straight
+    away. A write that lands closes any pending change on that date as superseded.
 
     Args:
         month: Year and month, as 2026-11.
@@ -154,6 +160,7 @@ async def save(
         entry: The answer and who set it.
         needs_approval: True for a member writing a frozen date.
         week: True for a date between today and this Sunday.
+        keep_check_by: True when the request left the check-by date out.
 
     Returns:
         The change to email someone about, if any, and whether the answer was saved.
@@ -161,6 +168,8 @@ async def save(
     Raises:
         PendingExists: If approval is needed and a change is already waiting.
         ReasonRequired: If a pending change would carry no comment.
+        CheckByOutOfRange: If a new check-by date is not from tomorrow to the day
+            before.
     """
     client = database.get_client()
     ref = database.get_collection(ROSTER_AVAILABILITY_COLLECTION).document(
@@ -169,6 +178,8 @@ async def save(
     changes = database.get_collection(ROSTER_CHANGES_COLLECTION)
     # Set only once a change closes, as a timestamp so TTL can read it.
     expire_at = entry.updated_at + timedelta(days=ROSTER_HISTORY_DAYS)
+    # Remember what they sent in case the save needs a second go
+    sent = entry.check_by
 
     def change(state: ChangeState, current: RosterEntry | None) -> RosterChange:
         """Record this write in the change log, with the answer it replaces."""
@@ -182,6 +193,7 @@ async def save(
             to_status=entry.status,
             to_part=entry.part,
             reason=entry.comment,
+            check_by=entry.check_by,
             state=state,
             updated_by=entry.updated_by,
             updated_by_name=entry.updated_by_name,
@@ -191,6 +203,7 @@ async def save(
     @firestore.async_transactional
     async def write(transaction) -> tuple[str | None, bool]:
         """Decide, inside one transaction, whether the answer lands."""
+        nonlocal entry
         snapshot = await ref.get(transaction=transaction)
         record = (
             RosterAvailability.model_validate(snapshot.to_dict())
@@ -199,6 +212,18 @@ async def save(
         )
         current = record.entries.get(day) if record else None
         pending = record.pending.get(day) if record else None
+
+        saved = current.check_by if current and current.status == Status.TBC else None
+        # No date sent means keep the old one so a quick edit never loses it
+        keep = keep_check_by and entry.status == Status.TBC
+        entry = entry.model_copy(update={"check_by": saved if keep else sent})
+        # A new reminder date must fall between tomorrow and the day before
+        if (
+            entry.check_by
+            and entry.check_by != saved
+            and not roster_months.uk_today() < entry.check_by < date.fromisoformat(day)
+        ):
+            raise CheckByOutOfRange
 
         if needs_approval:
             if pending:
@@ -240,8 +265,8 @@ async def save(
         if (
             not pending
             and current
-            and (current.status, current.part, current.comment)
-            == (entry.status, entry.part, entry.comment)
+            and (current.status, current.part, current.comment, current.check_by)
+            == (entry.status, entry.part, entry.comment, entry.check_by)
         ):
             return None, True
         if pending:
@@ -319,6 +344,7 @@ async def decide(
                 status=record.to_status,
                 part=record.to_part,
                 comment=record.reason,
+                check_by=record.check_by,
                 updated_by=record.updated_by,
                 updated_by_name=record.updated_by_name,
                 updated_at=now,
