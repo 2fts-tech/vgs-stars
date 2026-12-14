@@ -327,6 +327,49 @@ def test_reminders_count_from_the_newest_opening(
     assert (MEMBER_ID in _run(client)["reminders"]) is reminded
 
 
+def test_a_tbc_check_in_emails_once_on_its_day(client, seed, freeze_in, batch, mocker):
+    """A TBC with a check-by date sends one nudge that morning and never again."""
+    freeze_in(30)
+    check_day = TODAY + timedelta(days=1)
+    entry = {
+        "status": "TBC",
+        "comment": "<b>Shift</b>",
+        "checkBy": check_day.isoformat(),
+        "updatedBy": MEMBER_ID,
+        "updatedByName": MEMBER_NAME,
+        "updatedAt": "2027-01-01T00:00:00+00:00",
+    }
+    seed.collection(ROSTER_AVAILABILITY_COLLECTION).document(
+        f"{STARS_ORG_UNIT_ID}:{MONTH}:{MEMBER_ID}"
+    ).set(
+        {
+            "squadronId": STARS_ORG_UNIT_ID,
+            "month": MONTH,
+            "personId": MEMBER_ID,
+            "entries": {day: entry for day in DATES},
+            # Sunday waits on an admin so only Saturday needs chasing
+            "pending": {DATES[1]: {"changeId": "c1", "toStatus": "Y"}},
+        }
+    )
+    mocker.patch.object(roster_months, "uk_today", return_value=check_day)
+
+    _run(client)
+
+    # The admin's TBC has no reminder date so only the user hears about it
+    emails, _ = batch.call_args.args
+    assert [email["to"] for email in emails] == [["arae@example.com"]]
+    assert emails[0]["subject"] == "VGS Roster: Don't forget your TBC dates"
+    assert "Don't forget your TBC dates: Sat 6 Mar." in emails[0]["text"]
+    assert "&lt;b&gt;Shift&lt;/b&gt;" in emails[0]["html"]
+
+    batch.reset_mock()
+    mocker.patch.object(
+        roster_months, "uk_today", return_value=check_day + timedelta(1)
+    )
+    _run(client)
+    batch.assert_not_called()
+
+
 @pytest.mark.usefixtures("seed")
 def test_only_the_jobs_key_can_run_it(client):
     """The dashboard's read key must not reach a background job."""

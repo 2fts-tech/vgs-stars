@@ -538,6 +538,7 @@ class EntryResponse(BaseModel):
     status: Status
     part: Part | None = None
     comment: str | None = None
+    check_by: date | None = None
     updated_by: str
     updated_by_name: str
     updated_at: datetime
@@ -613,14 +614,18 @@ class SetEntryRequest(BaseModel):
     status: Status
     part: Part | None = None
     comment: str | None = Field(default=None, max_length=ROSTER_COMMENT_MAX_LENGTH)
+    # Leave it out to keep the old date or send no value to clear it
+    check_by: date | None = Field(default=None, alias="checkBy")
 
     @model_validator(mode="after")
     def _check_answer(self) -> "SetEntryRequest":
-        """Refuse a C with no comment, or a half day on anything but Y."""
+        """Refuse extras that do not fit the answer, such as a C with no comment."""
         if self.status == Status.EXTERNAL_COURSE and not self.comment:
             raise ValueError("C needs a comment saying which external course")
         if self.part is not None and self.status != Status.YES:
             raise ValueError("AM and PM only go with Y")
+        if self.check_by is not None and self.status != Status.TBC:
+            raise ValueError("A check-by date only goes with TBC")
         return self
 
 
@@ -753,7 +758,7 @@ async def set_availability(
     Args:
         person_id: Whose row is being written.
         day: The flying date.
-        request: The answer, its half of the day and its comment.
+        request: The answer, its half of the day, its comment and check-by date.
         session: The caller's resolved session.
 
     Returns:
@@ -763,7 +768,7 @@ async def set_availability(
         HTTPException: 400 for a date on no month or course, 404 if the person
             is unknown or has left, 403 if the caller may not do this, 409 if the
             date already has a pending change, 422 if a change after the freeze
-            gives no reason.
+            gives no reason or the check-by date is out of range.
     """
     lock = (await roster_courses.lock_dates([day])).get(day)
     if lock is None:
@@ -797,6 +802,7 @@ async def set_availability(
                 status=request.status,
                 part=request.part,
                 comment=request.comment,
+                check_by=request.check_by,
                 updated_by=session["personId"],
                 updated_by_name=session["name"],
                 updated_at=datetime.now(UTC),
@@ -804,7 +810,19 @@ async def set_availability(
             ),
             needs_approval=needs_approval,
             week=week,
+            keep_check_by="check_by" not in request.model_fields_set,
         )
+    except roster_availability.CheckByOutOfRange as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=[
+                {
+                    "loc": ["body", "checkBy"],
+                    "msg": f"Pick a date from tomorrow to the day before {day}",
+                    "type": "value_error",
+                }
+            ],
+        ) from e
     except roster_availability.PendingExists as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

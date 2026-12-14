@@ -131,6 +131,8 @@ class RosterEntry(BaseModel):
     status: Status
     part: Part | None = None
     comment: str | None = None
+    # The day a TBC promised to firm up by so we can give them a nudge
+    check_by: date | None = None
     updated_by: str
     updated_by_name: str
     updated_at: datetime
@@ -195,6 +197,8 @@ class RosterChange(BaseModel):
     to_status: Status
     to_part: Part | None = None
     reason: str | None = None
+    # Kept with the request so an approved TBC still has its reminder date
+    check_by: date | None = None
     state: ChangeState
     updated_by: str
     updated_by_name: str
