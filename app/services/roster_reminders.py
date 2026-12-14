@@ -2,10 +2,11 @@
 
 import logging
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import NamedTuple
+from zoneinfo import ZoneInfo
 
-from app.config import ROSTER_REMINDER_EVERY_DAYS
+from app.config import ROSTER_REMINDER_EVERY_DAYS, ROSTER_TIMEZONE
 from app.models.roster import Role
 from app.services import roster_auth, roster_availability, roster_courses, roster_months
 
@@ -41,35 +42,56 @@ class AdminSummary:
     admin_emails: list[str]
 
 
-def is_due(today: date) -> bool:
+def is_due(today: date, opened: datetime | None) -> bool:
     """Say whether today is a reminder day, which is the same day for everyone.
 
     Args:
         today: Today in the UK.
+        opened: When the newest month or course opened, if any has a time stored.
 
     Returns:
-        True on every ROSTER_REMINDER_EVERY_DAYS-th day.
+        True every ROSTER_REMINDER_EVERY_DAYS days after the newest opening.
     """
-    return today.toordinal() % ROSTER_REMINDER_EVERY_DAYS == 0
+    if opened is None:
+        # Nothing new has opened yet so stick to the old days
+        return today.toordinal() % ROSTER_REMINDER_EVERY_DAYS == 0
+    days = (today - opened.astimezone(ZoneInfo(ROSTER_TIMEZONE)).date()).days
+    # Opening day already had its own email
+    return days > 0 and days % ROSTER_REMINDER_EVERY_DAYS == 0
 
 
-async def plan(today: date) -> tuple[list[Reminder], list[AdminSummary]]:
+async def plan(
+    today: date, opened: tuple[datetime, str] | None = None
+) -> tuple[list[Reminder], list[AdminSummary]]:
     """Work out today's reminders and admin summaries.
 
     Args:
         today: Today in the UK.
+        opened: When and which month or course just opened, to plan its email.
 
     Returns:
         The reminders due, and a summary for each month or course freezing today.
     """
     months = await roster_months.get_months(set(await roster_months.list_months()))
-    grids = [(f"{roster_months.parse_month(m.month):%B}", m) for m in months]
-    grids += [(course.title, course) for course in await roster_courses.list_courses()]
-    due = [
-        (title, grid)
-        for title, grid in grids
-        if grid.freeze_at == today or (grid.freeze_at > today and is_due(today))
-    ]
+    grids = [(f"{roster_months.parse_month(m.month):%B}", m.month, m) for m in months]
+    grids += [(c.title, c.course_id, c) for c in await roster_courses.list_courses()]
+    newest = max(
+        ((grid.opened_at, key) for _, key, grid in grids if grid.opened_at),
+        default=None,
+    )
+    if opened is not None:
+        # Only the newest opening sends so a few at once still make one email
+        if newest != opened:
+            return [], []
+        due = [(title, grid) for title, _, grid in grids if grid.freeze_at > today]
+    else:
+        anchor = newest[0] if newest else None
+        due = [
+            (title, grid)
+            for title, _, grid in grids
+            if grid.freeze_at == today
+            or (grid.freeze_at > today and is_due(today, anchor))
+        ]
     if not due:
         return [], []
 

@@ -16,6 +16,7 @@ from app.routes.roster import (
     PatchFreezeRequest,
     check_freeze,
     grid_rows,
+    queue_opened_email,
 )
 from app.security import require_admin, require_scope
 from app.services import roster_courses, roster_months
@@ -146,6 +147,7 @@ async def create_course(
 
     record = await roster_courses.create_course(request.title, request.dates)
     logger.info("Course %s created by %s", record.course_id, session["personId"])
+    await queue_opened_email(record.course_id, record.opened_at)
     return CourseResponse.of(record)
 
 

@@ -244,6 +244,25 @@ def _month_start(month: str) -> date:
         ) from e
 
 
+async def queue_opened_email(grid_id: str, opened_at: datetime | None) -> None:
+    """Email everyone with blank dates a little after a month or course opens.
+
+    Args:
+        grid_id: The month, as 2026-11, or the course's id.
+        opened_at: When it opened, so each opening sends its own email.
+    """
+    try:
+        # Queued for later so the admin is not waiting on emails
+        await asyncio.to_thread(
+            cloud_tasks.enqueue_roster_email,
+            "/roster/tasks/send-opened",
+            {"grid_id": grid_id, "opened_at": str(opened_at)},
+        )
+    except Exception:  # pylint: disable=broad-exception-caught
+        # It still opens and the next reminder day catches everyone
+        logger.exception("Opening email queueing failed for %s", grid_id)
+
+
 def check_freeze(freeze_at: date, start: date, name: str) -> None:
     """Refuse a freeze date more than a year from the grid it belongs to.
 
@@ -397,6 +416,7 @@ async def create_month(
         ) from e
 
     logger.info("Month %s created by %s", request.month, session["personId"])
+    await queue_opened_email(record.month, record.opened_at)
     return MonthResponse.of(record)
 
 
@@ -815,7 +835,9 @@ async def set_availability(
             try:
                 # A thread, so a slow Cloud Tasks call does not stall other requests.
                 await asyncio.to_thread(
-                    cloud_tasks.enqueue_change_email, change_id, f"/roster/tasks/{path}"
+                    cloud_tasks.enqueue_roster_email,
+                    f"/roster/tasks/{path}",
+                    {"change_id": change_id},
                 )
             except Exception:  # pylint: disable=broad-exception-caught
                 # Saved and on the dashboard; only the next change's email lists it.

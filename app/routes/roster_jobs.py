@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from datetime import date, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict
@@ -61,6 +62,13 @@ class SendChangesRequest(BaseModel):
     change_id: str
 
 
+class SendOpenedRequest(BaseModel):
+    """Body naming the month or course that opened."""
+
+    grid_id: str
+    opened_at: datetime
+
+
 @router.post("/sync-people", response_model=SyncPeopleResponse)
 async def sync_people() -> SyncPeopleResponse:
     """Copy the squadron from STARS into the people cache.
@@ -84,7 +92,49 @@ async def send_reminders() -> RemindersResponse:
     """
     today = roster_months.uk_today()
     reminders, summaries = await roster_reminders.plan(today)
+    await _send(reminders, summaries, today, f"batch-roster-reminders/{today}")
+    return RemindersResponse(
+        reminders=[r.person_id for r in reminders],
+        admin_summaries=[AdminSummaryResponse.model_validate(s) for s in summaries],
+    )
 
+
+@router.post("/send-opened", status_code=status.HTTP_204_NO_CONTENT)
+async def send_opened(request: SendOpenedRequest) -> None:
+    """Email everyone with blank dates once a new month or course has opened.
+
+    Args:
+        request: The month or course that opened, and when.
+
+    Raises:
+        HTTPException: 502 if Resend fails, so Cloud Tasks retries.
+    """
+    today = roster_months.uk_today()
+    reminders, _ = await roster_reminders.plan(
+        today, (request.opened_at, request.grid_id)
+    )
+    # A month brought back emails again but a second go never doubles up
+    key = f"batch-roster-opened/{request.grid_id}/{request.opened_at}"
+    await _send(reminders, [], today, key)
+
+
+async def _send(
+    reminders: list[roster_reminders.Reminder],
+    summaries: list[roster_reminders.AdminSummary],
+    today: date,
+    idempotency_key: str,
+) -> None:
+    """Email reminders and admin summaries in one batch.
+
+    Args:
+        reminders: Who to remind about their blank dates.
+        summaries: Freeze-day lists for the admins.
+        today: Today in the UK, to count the days to each freeze.
+        idempotency_key: Stops a rerun sending the same emails twice.
+
+    Raises:
+        HTTPException: 502 if Resend fails.
+    """
     emails = [
         email_service.roster_reminder_email(r.email, r.name, r.rank, r.gaps, today)
         for r in reminders
@@ -104,7 +154,7 @@ async def send_reminders() -> RemindersResponse:
         try:
             # A thread, so a slow Resend does not stall every other request.
             errors = await asyncio.to_thread(
-                email_service.send_batch, emails, f"batch-roster-reminders/{today}"
+                email_service.send_batch, emails, idempotency_key
             )
         except email_service.EmailServiceError as e:
             raise HTTPException(
@@ -120,10 +170,6 @@ async def send_reminders() -> RemindersResponse:
             )
 
     logger.info("Sent %d of %d emails", len(emails) - len(errors), len(emails))
-    return RemindersResponse(
-        reminders=[r.person_id for r in reminders],
-        admin_summaries=[AdminSummaryResponse.model_validate(s) for s in summaries],
-    )
 
 
 @router.post("/send-changes", status_code=status.HTTP_204_NO_CONTENT)
