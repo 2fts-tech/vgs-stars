@@ -4,6 +4,7 @@
 
 import os
 from datetime import date, timedelta
+from urllib.parse import urlparse
 
 import pytest
 import resend
@@ -239,6 +240,91 @@ def test_a_change_awaiting_an_admin_counts_as_answered(client, seed, freeze_in, 
 
     assert _run(client)["adminSummaries"] == []
     batch.assert_not_called()
+
+
+def _replay(client, task: tuple[str, dict]) -> None:
+    """Run a queued task as Cloud Tasks would once its wait is over.
+
+    Args:
+        client: The test client.
+        task: The queued ``(url, body)``.
+    """
+    url, body = task
+    response = client.post(urlparse(url).path, json=body, headers=JOBS)
+    assert response.status_code == 204, response.text
+
+
+def test_opening_a_month_emails_everyone_with_blanks(
+    client, admin_auth, queued, batch, mocker
+):
+    """A new month must not wait for the next reminder day to reach users."""
+    mocker.patch.object(roster_months, "uk_today", return_value=TODAY)
+    client.post("/roster/months", json={"month": MONTH}, headers=admin_auth)
+
+    _replay(client, queued[-1])
+
+    emails, options = batch.call_args.args
+    assert "arae@example.com" in [email["to"][0] for email in emails]
+    assert options["idempotency_key"].startswith(f"batch-roster-opened/{MONTH}/")
+
+
+def test_only_the_newest_opening_sends(client, admin_auth, queued, batch, mocker):
+    """A month and a course opened together must reach users as one email."""
+    mocker.patch.object(roster_months, "uk_today", return_value=TODAY)
+    client.post("/roster/months", json={"month": MONTH}, headers=admin_auth)
+    client.post(
+        "/roster/courses",
+        json={"title": "Spring course", "dates": ["2027-04-17"]},
+        headers=admin_auth,
+    )
+    month_task, course_task = queued[-2:]
+
+    _replay(client, month_task)
+    batch.assert_not_called()
+    _replay(client, course_task)
+
+    emails, _ = batch.call_args.args
+    member = next(e for e in emails if e["to"] == ["arae@example.com"])
+    assert "March:" in member["text"]
+    assert "Spring course: Sat 17 Apr." in member["text"]
+
+
+def test_bringing_a_month_back_sends_one_email(
+    client, admin_auth, queued, batch, mocker
+):
+    """Removing and restoring a month inside the wait must not email twice."""
+    mocker.patch.object(roster_months, "uk_today", return_value=TODAY)
+    client.post("/roster/months", json={"month": MONTH}, headers=admin_auth)
+    client.delete(f"/roster/months/{MONTH}", headers=admin_auth)
+    client.post("/roster/months", json={"month": MONTH}, headers=admin_auth)
+    first, second = queued[-2:]
+
+    # The first opening stands down for the second
+    _replay(client, first)
+    batch.assert_not_called()
+    _replay(client, second)
+
+    batch.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("days_later", "reminded"), [(0, False), (2, False), (3, True)]
+)
+def test_reminders_count_from_the_newest_opening(
+    client, seed, freeze_in, batch, mocker, days_later, reminded
+):
+    """The 3 days restart when something opens, not on a day shared by everyone."""
+    freeze_in(10)
+    # Open a day late so the old reminder days would get this wrong
+    opened = TODAY + timedelta(days=1)
+    seed.collection(ROSTER_MONTHS_COLLECTION).document(
+        f"{STARS_ORG_UNIT_ID}:{MONTH}"
+    ).update({"openedAt": f"{opened}T10:00:00+00:00"})
+    mocker.patch.object(
+        roster_months, "uk_today", return_value=opened + timedelta(days=days_later)
+    )
+
+    assert (MEMBER_ID in _run(client)["reminders"]) is reminded
 
 
 @pytest.mark.usefixtures("seed")

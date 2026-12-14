@@ -140,9 +140,9 @@ async def _decide(
     try:
         # A thread, so a slow Cloud Tasks call does not stall other requests.
         await asyncio.to_thread(
-            cloud_tasks.enqueue_change_email,
-            change_id,
+            cloud_tasks.enqueue_roster_email,
             "/roster/tasks/send-user-changes",
+            {"change_id": change_id},
         )
     except Exception:  # pylint: disable=broad-exception-caught
         # The decision still stands; the next admin answer change or decision emails it.

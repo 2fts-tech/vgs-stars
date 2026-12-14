@@ -158,6 +158,7 @@ async def create_month(month: str) -> RosterMonth:
         month=month,
         dates=_weekends(start),
         freeze_at=start - timedelta(days=ROSTER_FREEZE_DAYS),
+        opened_at=datetime.now(UTC),
     )
 
     ref = database.get_collection(ROSTER_MONTHS_COLLECTION).document(_key(month))
@@ -171,10 +172,16 @@ async def create_month(month: str) -> RosterMonth:
             raise
 
     logger.info("Month %s restored", month)
+    # Bringing a month back counts as opening it all over again
+    opened_at = datetime.now(UTC).isoformat()
     await ref.update(
-        {"removedBy": firestore.DELETE_FIELD, "removedAt": firestore.DELETE_FIELD}
+        {
+            "removedBy": firestore.DELETE_FIELD,
+            "removedAt": firestore.DELETE_FIELD,
+            "openedAt": opened_at,
+        }
     )
-    return RosterMonth.model_validate(data)
+    return RosterMonth.model_validate({**data, "openedAt": opened_at})
 
 
 async def get_month(month: str) -> RosterMonth | None:

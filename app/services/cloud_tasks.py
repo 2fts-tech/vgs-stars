@@ -1,6 +1,7 @@
 """Cloud Tasks service for queuing notification, sign-in code and change sends."""
 
 import datetime
+import functools
 import json
 import logging
 from typing import Any, Dict
@@ -22,6 +23,16 @@ from app.config import (
 logger = logging.getLogger(__name__)
 
 
+@functools.cache
+def _client() -> tasks_v2.CloudTasksClient:
+    """Make the Cloud Tasks client once and share it.
+
+    Returns:
+        The shared client.
+    """
+    return tasks_v2.CloudTasksClient()
+
+
 def _enqueue(
     queue: str, url: str, body: dict, api_key: str, delay_seconds: int = 0
 ) -> str:
@@ -37,7 +48,7 @@ def _enqueue(
     Returns:
         Cloud Tasks task name.
     """
-    client = tasks_v2.CloudTasksClient()
+    client = _client()
 
     headers = {
         "Content-Type": "application/json",
@@ -105,21 +116,20 @@ def enqueue_signin_code(code: str, key: str) -> str:
     return task_name
 
 
-def enqueue_change_email(change_id: str, path: str) -> str:
-    """Schedule a change email to send once changes have stopped for a while.
+def enqueue_roster_email(path: str, body: dict) -> str:
+    """Schedule a roster email to send once things have been quiet for a while.
 
     Args:
-        change_id: The change just made; only the newest one's task sends.
         path: Which roster endpoint sends the email.
+        body: What that endpoint needs.
 
     Returns:
         Cloud Tasks task name.
     """
     url = urljoin(CLOUD_TASKS_TARGET_URL, path)
     delay = ROSTER_CHANGES_QUIET_MINUTES * 60
-    body = {"change_id": change_id}
     name = _enqueue(
         CLOUD_TASKS_SIGNIN_QUEUE_PATH, url, body, ROSTER_JOBS_API_KEY, delay
     )
-    logger.info("Queued change email task %s", name)
+    logger.info("Queued roster email task %s", name)
     return name

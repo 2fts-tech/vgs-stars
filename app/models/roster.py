@@ -69,6 +69,8 @@ class RosterMonth(BaseModel):
     month: str = Field(..., description="Year and month, as 2026-11")
     dates: list[date] = Field(default_factory=list)
     freeze_at: date
+    # Older months have none so they follow the newest opening
+    opened_at: datetime | None = None
 
     # No frozen flag. It is computed from freeze_at, never stored.
 
@@ -83,6 +85,7 @@ class RosterCourse(BaseModel):
     title: str
     dates: list[date] = Field(default_factory=list)
     freeze_at: date
+    opened_at: datetime | None = None
     # Removing only hides a course, so nothing about it is lost.
     removed_by: str | None = None
     removed_at: datetime | None = None

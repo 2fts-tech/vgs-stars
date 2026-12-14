@@ -58,6 +58,7 @@ async def create_course(title: str, dates: list[date]) -> RosterCourse:
         title=title,
         dates=days,
         freeze_at=days[0] - timedelta(days=ROSTER_FREEZE_DAYS),
+        opened_at=datetime.now(UTC),
     )
     await _ref(course_id).create(record.model_dump(by_alias=True, mode="json"))
     return record

@@ -168,7 +168,7 @@ for job in "roster-sync-people 0 6 sync-people" "roster-reminders 0 9 reminders"
 done
 ```
 
-Every `ROSTER_REMINDER_EVERY_DAYS` (3) days, anyone with blank dates gets one email; on freeze day the admins get the list.
+15 minutes after a month or course opens, and every `ROSTER_REMINDER_EVERY_DAYS` (3) days after the newest opening, anyone with blank dates gets one email; on freeze day the admins get the list.
 
 When users ask to change frozen dates, the admins get one email listing them once no new request has come in for 15 minutes.
 
