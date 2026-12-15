@@ -4,7 +4,7 @@ STARS Authorisation Expiry Notification Service - A FastAPI backend to notify us
 
 ## Overview
 
-This service provides a REST API that checks for expiring STARS authorisations and sends email notifications. It's designed to scale to zero when idle and be triggered by external schedulers (e.g., Google Cloud Scheduler, cron).
+This service provides a REST API that checks for expiring STARS authorisations and amber currencies and sends email notifications. It's designed to scale to zero when idle and be triggered by external schedulers (e.g., Google Cloud Scheduler, cron).
 
 ## Development Setup
 

@@ -6,13 +6,14 @@ Extensive unit testing can be added later after proving the concept works.
 
 import re
 from datetime import date, timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from app.main import app
 from app.models.notifications import NotificationStatus
-from app.models.stars import Auth
+from app.models.stars import Auth, Currency
+from app.services import notification_service
 from app.services.notification_service import should_send_notification
 
 
@@ -162,11 +163,11 @@ async def test_partial_notification_filters_already_notified_auths():
     }
 
     # Create an async version of the side effect
-    async def async_get_notifications(auth_id):
+    async def async_get_notifications(field, auth_id):
         return mock_notifications.get(auth_id, [])
 
     with patch(
-        "app.services.notification_service.database.get_notifications_for_auth"
+        "app.services.notification_service.database.get_notifications"
     ) as mock_get_notifications:
         mock_get_notifications.side_effect = async_get_notifications
 
@@ -182,3 +183,46 @@ async def test_partial_notification_filters_already_notified_auths():
 
         # Verify database was queried for each auth
         assert mock_get_notifications.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_currency_warns_once_per_expiry_date():
+    """A currency already emailed for its date is skipped but a new date is not."""
+    soon = date.today() + timedelta(days=20)
+    old = Currency(id=577, name="Old news", state="amber", expiry=soon)
+    later = soon + timedelta(days=365)
+    new = Currency(id=577, name="Soaring Protocol Brief", state="amber", expiry=later)
+    sent_key = notification_service.currency_key("R:1", old.id, old.expiry)
+    person = MagicMock(id="R:1", org_unit_id=661, user_id="U:1", rank="Flt Lt")
+    person.name = "[107] Jennings"
+
+    async def get_notifications(field, value):
+        # Only the old currency has a receipt on file
+        return [{"status": NotificationStatus.SENT.value}] if value == sent_key else []
+
+    service = "app.services.notification_service"
+    with (
+        patch(f"{service}.database.is_opted_out", return_value=False),
+        patch(f"{service}.stars_client.get_person", return_value=person),
+        patch(
+            f"{service}.stars_client.get_user",
+            return_value=MagicMock(id="U:1", email="a@b.c"),
+        ),
+        patch(f"{service}.database.get_notifications", side_effect=get_notifications),
+        patch(f"{service}.database.get_pending_batch_for_user", return_value=None),
+        patch(f"{service}.database.save_notification_batch", return_value="b1") as save,
+        patch(f"{service}.cloud_tasks.enqueue_send_notification"),
+    ):
+        ok, error = await notification_service._process_person_notification(
+            "R:1", [], [old, new], "661", 0
+        )
+
+    batch = save.call_args[0][0]
+    assert ok and error is None
+    # STARS loves a 1am expiry and the day should survive it
+    late = Currency.model_validate(
+        {"id": 1, "name": "x", "state": "amber", "expiry": "2027-01-11T01:00:00Z"}
+    )
+    assert late.expiry == date(2027, 1, 11)
+    assert [c.currency_name for c in batch.currencies] == ["Soaring Protocol Brief"]
+    assert batch.subject == "STARS: 1 currency expiring soon"
