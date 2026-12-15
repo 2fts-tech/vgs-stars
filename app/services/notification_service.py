@@ -4,9 +4,11 @@ This module contains the core business logic for processing expiring authorisati
 grouping them by person, and coordinating email notifications.
 """
 
+import asyncio
 import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+from typing import Any
 
 from app.config import (
     CLOUD_TASKS_DISPATCH_DELAY_SECONDS,
@@ -15,12 +17,13 @@ from app.config import (
 )
 from app.models.notifications import (
     AuthSummary,
+    CurrencySummary,
     Notification,
     NotificationBatch,
     NotificationStatus,
     NotificationType,
 )
-from app.models.stars import Auth, User
+from app.models.stars import Auth, Currency, Person, User
 from app.services import cloud_tasks, database, email_service, stars_client
 
 logger = logging.getLogger(__name__)
@@ -56,33 +59,71 @@ async def should_send_notification(auth: Auth) -> bool:
     Returns:
         True if notification should be sent, False if already sent.
     """
-    # Check if we've already sent a notification for this auth
-    existing_notifications = await database.get_notifications_for_auth(auth.id)
+    return await _not_yet_sent("authId", auth.id)
 
-    # Filter for sent or pending notifications
-    for notif in existing_notifications:
-        if notif.get("status") in [
-            NotificationStatus.SENT.value,
-            NotificationStatus.PENDING.value,
-        ]:
-            logger.debug("Notification already exists for auth %d, skipping", auth.id)
-            return False
 
+def currency_key(resource_id: str, currency_id: int, expiry: date | None) -> str:
+    """Name one person's currency at one expiry date, for the repeat check.
+
+    Args:
+        resource_id: STARS resource ID for the person.
+        currency_id: STARS currency id.
+        expiry: When it runs out.
+
+    Returns:
+        A key such as "R:125129/577/2027-05-01".
+    """
+    # Redo the currency and the date moves so it gets a fresh warning
+    return f"{resource_id}/{currency_id}/{expiry}"
+
+
+async def _not_yet_sent(field: str, value: int | str) -> bool:
+    """Check nothing has gone out or been queued for one auth or currency.
+
+    Args:
+        field: Field to match, "authId" or "currencyKey".
+        value: The auth ID or currency key.
+
+    Returns:
+        True if it still needs an email.
+    """
+    sent = {NotificationStatus.SENT.value, NotificationStatus.PENDING.value}
+    existing = await database.get_notifications(field, value)
+    # A failed send does not count so tomorrow gets another go
+    if any(notif.get("status") in sent for notif in existing):
+        logger.debug("Notification already exists for %s %s, skipping", field, value)
+        return False
     return True
 
 
-def create_notification_batch(
-    resource_id: str,
-    auths: list[Auth],
-    user: User,
-    notification_type: NotificationType,
-) -> NotificationBatch:
-    """Create a notification batch for multiple authorisations.
+def _plural(n: int, one: str, many: str) -> str:
+    """Write a count with the right word, as "1 currency" or "3 currencies".
 
     Args:
-        resource_id: Resource ID for the person.
-        auths: List of authorisations for this person.
+        n: How many.
+        one: The word for one.
+        many: The word for more than one.
+
+    Returns:
+        The count as text.
+    """
+    return f"{n} {one if n == 1 else many}"
+
+
+def create_notification_batch(
+    person: Person,
+    user: User,
+    auths: list[Auth],
+    currencies: list[Currency],
+    notification_type: NotificationType,
+) -> NotificationBatch:
+    """Create a notification batch for a person's auths and currencies.
+
+    Args:
+        person: The person, for their name and rank.
         user: User object with email details.
+        auths: Expiring authorisations for this person.
+        currencies: Amber currencies for this person.
         notification_type: Type of notification to send.
 
     Returns:
@@ -99,35 +140,40 @@ def create_notification_batch(
         for auth in auths
         if auth.expiry
     ]
-
-    # Determine subject based on notification type
-    auth_count = len(auth_summaries)
-    if notification_type == NotificationType.EXPIRING_SOON:
-        subject = (
-            f"STARS Authorisations Expiring Soon - "
-            f"({auth_count} auth{'s' if auth_count != 1 else ''})"
+    currency_summaries = [
+        CurrencySummary(
+            currencyId=currency.id,
+            currencyName=currency.name,
+            expiryDate=currency.expiry,
         )
-    else:
-        subject = (
-            f"STARS Authorisations Expired - "
-            f"({auth_count} auth{'s' if auth_count != 1 else ''})"
-        )
+        for currency in currencies
+        if currency.expiry
+    ]
 
-    # Get resource name from first auth
-    resource_name = auths[0].resource_name if auths else resource_id
-
-    batch = NotificationBatch(
-        userId=user.id,
-        userEmail=user.email,
-        resourceId=resource_id,
-        resourceName=resource_name,
-        notificationType=notification_type,
-        subject=subject,
-        status=NotificationStatus.PENDING,
-        auths=auth_summaries,
+    # Only mention the kinds they actually have
+    kinds = (
+        (len(auth_summaries), "authorisation", "authorisations"),
+        (len(currency_summaries), "currency", "currencies"),
+    )
+    what = " and ".join(_plural(n, one, many) for n, one, many in kinds if n)
+    when = (
+        "expired or expiring soon"
+        if notification_type == NotificationType.EXPIRED
+        else "expiring soon"
     )
 
-    return batch
+    return NotificationBatch(
+        userId=user.id,
+        userEmail=user.email,
+        resourceId=person.id,
+        resourceName=person.name,
+        rank=person.rank,
+        notificationType=notification_type,
+        subject=f"STARS: {what} {when}",
+        status=NotificationStatus.PENDING,
+        auths=auth_summaries,
+        currencies=currency_summaries,
+    )
 
 
 def _create_empty_result() -> dict:
@@ -160,9 +206,35 @@ def _create_error_result(error: Exception) -> dict:
     }
 
 
+async def _expiring_currencies(unit_id: str) -> dict[str, list[Currency]]:
+    """Find amber currencies for everyone on the unit with a STARS user.
+
+    Args:
+        unit_id: Organisation unit ID.
+
+    Returns:
+        Each person's amber currencies, or nothing if STARS will not say.
+    """
+    try:
+        people, _ = await asyncio.to_thread(stars_client.get_people_for_unit, unit_id)
+        # Visitors on loan hear about currencies from their own unit
+        ours = [p for p in people if str(p.org_unit_id) == str(unit_id)]
+        if no_user := [p.id for p in ours if not p.user_id]:
+            logger.warning("No STARS user for %s so currencies skipped", no_user)
+        return await asyncio.to_thread(
+            stars_client.get_expiring_currencies,
+            [p.id for p in ours if p.user_id],
+        )
+    except Exception as e:
+        # Auth emails still go out and currencies try again tomorrow
+        logger.error("STARS currencies unreadable, auths only today: %s", e)
+        return {}
+
+
 async def _process_person_notification(
     resource_id: str,
     person_auths: list[Auth],
+    person_currencies: list[Currency],
     unit_id: str,
     delay_seconds: int,
 ) -> tuple[bool, str | None]:
@@ -171,31 +243,48 @@ async def _process_person_notification(
     Args:
         resource_id: Resource ID for the person.
         person_auths: List of authorisations for this person.
+        person_currencies: Amber currencies for this person.
         unit_id: Expected organisation unit ID.
         delay_seconds: Delay in seconds before dispatching the Cloud Task.
 
     Returns:
         Tuple of (success, error_message).
     """
-    logger.info("Processing %d auths for %s", len(person_auths), resource_id)
+    logger.info(
+        "Processing %d auths and %d currencies for %s",
+        len(person_auths),
+        len(person_currencies),
+        resource_id,
+    )
+
+    # They asked us to stop so we stop
+    if await database.is_opted_out(resource_id):
+        logger.info("%s unsubscribed from expiry emails, skipping", resource_id)
+        return True, "opted_out"
 
     # Validate the person belongs to the unit
-    person = stars_client.get_person(resource_id)
+    person = await asyncio.to_thread(stars_client.get_person, resource_id)
     if str(person.org_unit_id) != unit_id:
         logger.error("Invalid unit ID %s. Expected %s", person.org_unit_id, unit_id)
         raise ValueError("Invalid STARS unit ID set")
 
     # Get user details
-    user = stars_client.get_user(person.user_id)
+    user = await asyncio.to_thread(stars_client.get_user, person.user_id)
 
     # Filter auths that need notification (deduplication)
-    auths_to_notify = []
-    for auth in person_auths:
-        if await should_send_notification(auth):
-            auths_to_notify.append(auth)
+    # An auth with no date has nothing to warn about
+    auths_to_notify = [
+        a for a in person_auths if a.expiry and await should_send_notification(a)
+    ]
+    # Nobody needs telling about the same currency twice
+    currencies_to_notify = [
+        c
+        for c in person_currencies
+        if await _not_yet_sent("currencyKey", currency_key(resource_id, c.id, c.expiry))
+    ]
 
-    if not auths_to_notify:
-        logger.info("All auths for %s already notified, skipping", user.email)
+    if not auths_to_notify and not currencies_to_notify:
+        logger.info("Everything for %s already notified, skipping", resource_id)
         return True, None
 
     # Determine notification type (expiring soon vs expired)
@@ -217,7 +306,7 @@ async def _process_person_notification(
 
     # Create notification batch
     batch = create_notification_batch(
-        resource_id, auths_to_notify, user, notification_type
+        person, user, auths_to_notify, currencies_to_notify, notification_type
     )
 
     # Persist the batch before queuing so the task can look it up.
@@ -273,17 +362,22 @@ async def check_and_notify_expiring_auths(
 
     try:
         # Fetch expiring auths from STARS
-        expiring_auths = stars_client.get_expiring_auths_by_date(unit_id, expiry_date)
+        expiring_auths = await asyncio.to_thread(
+            stars_client.get_expiring_auths_by_date, unit_id, expiry_date
+        )
+        currencies_by_person = await _expiring_currencies(unit_id)
 
-        if not expiring_auths:
-            logger.info("No expiring authorisations found")
+        if not expiring_auths and not currencies_by_person:
+            logger.info("No expiring authorisations or currencies found")
             return _create_empty_result()
 
         # Group by person
         auths_by_person = group_auths_by_person(expiring_auths)
+        # Anyone with either kind gets one email with both in it
+        people = sorted(auths_by_person.keys() | currencies_by_person.keys())
         logger.info(
             "Processing %d users with %d expired auths",
-            len(auths_by_person),
+            len(people),
             len(expiring_auths),
         )
 
@@ -293,12 +387,16 @@ async def check_and_notify_expiring_auths(
         queue_position = 0
 
         # Process each person
-        for resource_id, person_auths in auths_by_person.items():
+        for resource_id in people:
             try:
                 # Stagger tasks to reduce concurrent email sends.
                 delay_seconds = queue_position * CLOUD_TASKS_DISPATCH_DELAY_SECONDS
                 success, error_msg = await _process_person_notification(
-                    resource_id, person_auths, unit_id, delay_seconds
+                    resource_id,
+                    auths_by_person.get(resource_id, []),
+                    currencies_by_person.get(resource_id, []),
+                    unit_id,
+                    delay_seconds,
                 )
                 if success:
                     if error_msg is None:
@@ -321,7 +419,7 @@ async def check_and_notify_expiring_auths(
             "notifications_failed": notifications_failed,
             "summary": {
                 "total_expiring_auths": len(expiring_auths),
-                "users_notified": len(auths_by_person),
+                "users_notified": len(people),
                 "emails_sent": notifications_sent,
             },
             "errors": errors,
@@ -371,33 +469,48 @@ async def notify_expiring_auths_for_resource(
 
     try:
         # An auth's org unit is the issuing unit, so check the person's instead.
-        person = stars_client.get_person(resource_id)
+        person = await asyncio.to_thread(stars_client.get_person, resource_id)
         if str(person.org_unit_id) != str(unit_id):
             logger.error("Invalid unit ID %s. Expected %s", person.org_unit_id, unit_id)
             raise ValueError("Invalid STARS unit ID set")
 
         expiring_auths = [
             auth
-            for auth in stars_client.get_eng_auths_for_user(resource_id)
+            for auth in await asyncio.to_thread(
+                stars_client.get_eng_auths_for_user, resource_id
+            )
             if auth.expiry and auth.expiry <= expiry_date
         ]
-        if not expiring_auths:
-            logger.info("No expiring authorisations found for %s", resource_id)
+        try:
+            currencies = (
+                await asyncio.to_thread(
+                    stars_client.get_expiring_currencies, [resource_id]
+                )
+            ).get(resource_id, [])
+        except stars_client.StarsAPIError as e:
+            # Better to send just the auths than send nothing
+            logger.error("STARS currencies unreadable for %s: %s", resource_id, e)
+            currencies = []
+        if not expiring_auths and not currencies:
+            logger.info("Nothing expiring found for %s", resource_id)
             return _create_empty_result()
 
-        user = stars_client.get_user(person.user_id)
+        user = await asyncio.to_thread(stars_client.get_user, person.user_id)
         notification_type = (
             NotificationType.EXPIRED
             if any(auth.expiry and auth.expiry < today for auth in expiring_auths)
             else NotificationType.EXPIRING_SOON
         )
         batch = create_notification_batch(
-            resource_id, expiring_auths, user, notification_type
+            person, user, expiring_auths, currencies, notification_type
         )
 
         # Save first: the batch ID drives the unsubscribe link and headers.
         batch_id = await database.save_notification_batch(batch)
-        await send_notification_batch(batch_id)
+        result = await send_notification_batch(batch_id)
+        # Nothing went out so the reply should not say it did
+        if result.get("status") != NotificationStatus.SENT.value:
+            return _create_empty_result()
 
         return {
             "success": True,
@@ -449,6 +562,13 @@ async def send_notification_batch(batch_id: str) -> dict:
     batch_data.pop("_id", None)
     batch = NotificationBatch.model_validate(batch_data)
 
+    # They unsubscribed after it was queued so it never goes out
+    if await database.is_opted_out(batch.resource_id):
+        logger.info("Batch %s not sent as they unsubscribed", batch_id)
+        status = NotificationStatus.FAILED
+        await database.update_notification_batch(batch_id, status, error="Unsubscribed")
+        return {"success": True, "batch_id": batch_id, "status": status.value}
+
     sent_at = datetime.now()
     error: str | None = None
     status = NotificationStatus.SENT
@@ -461,22 +581,34 @@ async def send_notification_batch(batch_id: str) -> dict:
         error = str(e)
         logger.error("Failed to send notification for batch %s: %s", batch_id, e)
 
+    common: dict[str, Any] = {
+        "userId": batch.user_id,
+        "userEmail": batch.user_email,
+        "resourceId": batch.resource_id,
+        "resourceName": batch.resource_name,
+        "notificationType": batch.notification_type,
+        "sentAt": sent_at,
+        "status": status,
+        "error": error,
+    }
     notifications = [
         Notification(
-            userId=batch.user_id,
-            userEmail=batch.user_email,
-            resourceId=batch.resource_id,
-            resourceName=batch.resource_name,
+            **common,
             authId=auth_summary.auth_id,
             mapId=auth_summary.map_id,
             authName=auth_summary.auth_name,
             expiryDate=auth_summary.expiry_date,
-            notificationType=batch.notification_type,
-            sentAt=sent_at,
-            status=status,
-            error=error,
         )
         for auth_summary in batch.auths
+    ]
+    # One receipt per currency so tomorrow knows it has been done
+    notifications += [
+        Notification(
+            **common,
+            currencyKey=currency_key(batch.resource_id, c.currency_id, c.expiry_date),
+            expiryDate=c.expiry_date,
+        )
+        for c in batch.currencies
     ]
 
     await database.finalise_notification_batch(

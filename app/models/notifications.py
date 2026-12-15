@@ -39,10 +39,21 @@ class Notification(BaseModel):
     resource_id: str = Field(alias="resourceId", description="Resource ID")
     resource_name: str = Field(alias="resourceName", description="Resource name")
 
-    # Auth details
-    auth_id: int = Field(alias="authId", description="Authorisation ID")
-    map_id: int = Field(alias="mapId", description="Authorisation map ID")
-    auth_name: str = Field(alias="authName", description="Authorisation name/title")
+    # Auths fill the first three and currencies fill the key and both have a date
+    auth_id: int | None = Field(
+        default=None, alias="authId", description="Authorisation ID"
+    )
+    map_id: int | None = Field(
+        default=None, alias="mapId", description="Authorisation map ID"
+    )
+    auth_name: str | None = Field(
+        default=None, alias="authName", description="Authorisation name/title"
+    )
+    currency_key: str | None = Field(
+        default=None,
+        alias="currencyKey",
+        description="Person, currency and expiry date, for the repeat check",
+    )
     expiry_date: date = Field(alias="expiryDate", description="Expiry date")
 
     # Notification metadata
@@ -79,6 +90,21 @@ class AuthSummary(BaseModel):
         return datetime.combine(value, datetime.min.time())
 
 
+class CurrencySummary(BaseModel):
+    """Summary of a currency for batched notifications."""
+
+    currency_id: int = Field(alias="currencyId")
+    currency_name: str = Field(alias="currencyName")
+    expiry_date: date = Field(alias="expiryDate")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    @field_serializer("expiry_date")
+    def serialise_date_to_datetime(self, value: date) -> datetime:
+        """Convert date to datetime for Firestore compatibility."""
+        return datetime.combine(value, datetime.min.time())
+
+
 class NotificationBatch(BaseModel):
     """Batched notification document for Firestore.
 
@@ -93,6 +119,7 @@ class NotificationBatch(BaseModel):
     user_email: str = Field(alias="userEmail", description="User email address")
     resource_id: str = Field(alias="resourceId", description="Resource ID")
     resource_name: str = Field(alias="resourceName", description="Resource name")
+    rank: str | None = Field(default=None, description="Rank, if STARS has one")
 
     # Notification metadata
     notification_type: NotificationType = Field(
@@ -110,4 +137,8 @@ class NotificationBatch(BaseModel):
     # Authorisations in this batch
     auths: list[AuthSummary] = Field(
         description="List of authorisations in this notification"
+    )
+    # Old batches from before currencies turned up still load fine
+    currencies: list[CurrencySummary] = Field(
+        default_factory=list, description="Amber currencies in this notification"
     )

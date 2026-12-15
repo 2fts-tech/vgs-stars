@@ -15,6 +15,7 @@ from google.cloud.firestore_v1.async_client import AsyncClient
 from app.config import (
     DATABASE_NOTIFICATION_BATCHES_COLLECTION,
     DATABASE_NOTIFICATIONS_COLLECTION,
+    EXPIRY_OPT_OUTS_COLLECTION,
 )
 from app.models.notifications import (
     Notification,
@@ -257,18 +258,19 @@ async def update_notification_batch(
     return True
 
 
-async def get_notifications_for_auth(auth_id: int) -> list[dict[str, Any]]:
-    """Get all notifications for a specific authorisation (deduplication check).
+async def get_notifications(field: str, value: int | str) -> list[dict[str, Any]]:
+    """Get every notification for one auth or currency (deduplication check).
 
     Args:
-        auth_id: Authorisation ID.
+        field: Field to match, "authId" or "currencyKey".
+        value: The auth ID or currency key.
 
     Returns:
-        List of notification documents for this authorisation.
+        List of notification documents that match.
     """
     col = get_collection(DATABASE_NOTIFICATIONS_COLLECTION)
 
-    query = col.where(filter=FieldFilter("authId", "==", auth_id))
+    query = col.where(filter=FieldFilter(field, "==", value))
 
     notifications = []
     async for doc in query.stream():
@@ -278,9 +280,22 @@ async def get_notifications_for_auth(auth_id: int) -> list[dict[str, Any]]:
             notifications.append(data)
 
     logger.debug(
-        "Found %d existing notifications for auth %d", len(notifications), auth_id
+        "Found %d existing notifications for %s %s", len(notifications), field, value
     )
     return notifications
+
+
+async def is_opted_out(resource_id: str) -> bool:
+    """Check whether a person unsubscribed from expiry emails.
+
+    Args:
+        resource_id: STARS resource ID for the person.
+
+    Returns:
+        True if they asked to stop.
+    """
+    doc = await get_collection(EXPIRY_OPT_OUTS_COLLECTION).document(resource_id).get()
+    return doc.exists
 
 
 async def close_client() -> None:

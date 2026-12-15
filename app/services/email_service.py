@@ -24,12 +24,13 @@ from app.config import (
 )
 from app.models.notifications import NotificationBatch
 from app.models.roster import ChangeState, Part, RosterChange, Status
+from app.services import roster_months
 
 logger = logging.getLogger(__name__)
 
 resend.api_key = RESEND_API_KEY
 
-# Same address as the expiry email but a friendlier name
+# Every email goes out under the same friendly name
 ROSTER_FROM = formataddr(("VGS Notifications", parseaddr(EMAIL_FROM)[1]))
 
 _GITHUB_URL = "https://github.com/mjennings061/vgs-stars"
@@ -86,134 +87,65 @@ def build_unsubscribe_url(batch_id: str) -> str:
 
 def render_email_template(
     batch: NotificationBatch, unsubscribe_url: str | None = None
-) -> tuple[str, str]:
-    """Generate HTML and plain text email content from notification batch.
+) -> resend.Emails.SendParams:
+    """Build the expiry email for a person's auths and amber currencies.
 
     Args:
-        batch: NotificationBatch with authorisations to include.
+        batch: NotificationBatch with authorisations and currencies to include.
         unsubscribe_url: Link to include in the footer, if available.
 
     Returns:
-        Tuple of (html_content, plain_text_content).
+        Resend send parameters.
     """
-    # Sort auths by expiry date (earliest first)
-    sorted_auths = sorted(batch.auths, key=lambda a: a.expiry_date)
-    earliest_expiry = sorted_auths[0].expiry_date if sorted_auths else None
-
-    # Plain text version
-    plain_lines = [
-        f"Dear {batch.resource_name},",
-        "",
-        (
-            f"This is a notification that you have {len(batch.auths)} "
-            "STARS authorisation(s) expiring soon."
-        ),
-        "",
-    ]
-
-    if earliest_expiry:
-        plain_lines.append(f"Earliest expiry: {earliest_expiry.strftime('%d %B %Y')}")
-        plain_lines.append("")
-
-    plain_lines.append("Authorisations expiring:")
-    plain_lines.append("-" * 60)
-
-    for auth in sorted_auths:
-        expiry_str = auth.expiry_date.strftime("%d %B %Y")
-        plain_lines.append(f"- {auth.auth_name}")
-        plain_lines.append(f"  Expiry: {expiry_str}")
-        plain_lines.append("")
-
-    plain_lines.extend(
-        [
-            "-" * 60,
-            "",
-            "Please renew your authorisations via your QESO.",
-            "",
-            "This is an automated notification from the 661 VGS STARS system.",
-        ]
+    today = roster_months.uk_today()
+    auths = sorted(batch.auths, key=lambda a: a.expiry_date)
+    currencies = sorted(batch.currencies, key=lambda c: c.expiry_date)
+    first = min(item.expiry_date for item in [*auths, *currencies])
+    total = _count(len(auths) + len(currencies), "item")
+    earliest = _long_day(first, today)
+    body = (
+        f"<p>You have <strong>{total}</strong> in STARS expiring soon. "
+        f"The earliest expiry is <strong>{earliest}</strong>.</p>"
     )
-
-    if unsubscribe_url:
-        plain_lines.append(f"Unsubscribe: {unsubscribe_url}")
-
-    plain_lines.extend(["", "https://github.com/mjennings061/vgs-stars"])
-
-    plain_text = "\n".join(plain_lines)
-
-    # HTML version. Names come from STARS, so escape them.
-    html_lines = [
-        "<html>",
-        "<head>",
-        "<style>",
-        "body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }",
-        "h2 { color: #2c3e50; }",
-        "table { border-collapse: collapse; width: 100%; margin: 20px 0; }",
-        "th, td { border: 1px solid #ddd; padding: 12px; text-align: left; }",
-        "th { background-color: #3498db; color: white; }",
-        "tr:nth-child(even) { background-color: #f2f2f2; }",
-        ".warning { color: #e74c3c; font-weight: bold; }",
-        ".footer { margin-top: 30px; font-size: 0.9em; color: #7f8c8d; }",
-        "</style>",
-        "</head>",
-        "<body>",
-        f"<h2>Dear {html.escape(batch.resource_name)},</h2>",
+    text = [
+        f"You have {total} in STARS expiring soon. "
+        f"The earliest expiry is {earliest}."
+    ]
+    # Two tables because auths and currencies get renewed in different ways
+    sections = [
         (
-            f"<p>This is a notification that you have <strong>{len(batch.auths)}"
-            "</strong> STARS authorisation(s) expiring soon.</p>"
+            "Authorisation",
+            [(a.auth_name, a.expiry_date) for a in auths],
+            "Renew authorisations through your QESO.",
+        ),
+        (
+            "Currency",
+            [(c.currency_name, c.expiry_date) for c in currencies],
+            "Currencies renew when the training or check is logged in STARS.",
         ),
     ]
-
-    if earliest_expiry:
-        html_lines.append(
-            (
-                f'<p class="warning">Earliest expiry: '
-                f'{earliest_expiry.strftime("%d %B %Y")}</p>'
-            )
-        )
-
-    html_lines.extend(
-        [
-            "<h3>Authorisations Expiring:</h3>",
-            "<table>",
-            "<tr>",
-            "<th>Authorisation</th>",
-            "<th>Expiry Date</th>",
-            "</tr>",
+    for heading, items, how in sections:
+        if not items:
+            continue
+        rows = [
+            [name, _note(_long_day(day, today), [_left(day, today)])]
+            for name, day in items
         ]
+        body += _table([heading, "Expires"], rows) + f'<p class="muted">{how}</p>'
+        text += [
+            f"{name}: {_long_day(day, today)}, {_left(day, today)}."
+            for name, day in items
+        ] + [how]
+    return _roster_email(
+        batch.user_email,
+        batch.subject,
+        _greeting(batch.resource_name, batch.rank),
+        body,
+        text,
+        button=None,
+        system="STARS",
+        unsubscribe_url=unsubscribe_url,
     )
-
-    for auth in sorted_auths:
-        expiry_str = auth.expiry_date.strftime("%d %B %Y")
-        html_lines.append("<tr>")
-        html_lines.append(f"<td>{html.escape(auth.auth_name)}</td>")
-        html_lines.append(f"<td>{expiry_str}</td>")
-        html_lines.append("</tr>")
-
-    footer_parts = [
-        '<p class="footer">This is an automated notification from the ',
-        '<a href="https://github.com/mjennings061/vgs-stars">',
-        "661 VGS STARS system</a>.",
-    ]
-    if unsubscribe_url:
-        footer_parts.append(
-            f'<br><a href="{html.escape(unsubscribe_url)}">Unsubscribe</a>'
-        )
-    footer_parts.append("</p>")
-
-    html_lines.extend(
-        [
-            "</table>",
-            "<p>Please renew your authorisations via your QESO.</p>",
-            "".join(footer_parts),
-            "</body>",
-            "</html>",
-        ]
-    )
-
-    html_content = "\n".join(html_lines)
-
-    return html_content, plain_text
 
 
 def send_notification_email(
@@ -233,22 +165,15 @@ def send_notification_email(
         EmailServiceError: If email sending fails.
     """
     logger.info(
-        "Sending notification email to %s for %d auths",
+        "Sending notification email to %s for %d auths and %d currencies",
         batch.user_email,
         len(batch.auths),
+        len(batch.currencies),
     )
 
     # Rendered outside the try so a template bug is not reported as a send failure.
     unsubscribe_url = build_unsubscribe_url(batch_id) if batch_id else None
-    html_content, plain_text = render_email_template(batch, unsubscribe_url)
-
-    params: resend.Emails.SendParams = {
-        "from": EMAIL_FROM,
-        "to": [batch.user_email],
-        "subject": batch.subject,
-        "html": html_content,
-        "text": plain_text,
-    }
+    params = render_email_template(batch, unsubscribe_url)
 
     if unsubscribe_url:
         # RFC 8058 one-click. POST is the endpoint that actually unsubscribes.
@@ -354,6 +279,41 @@ def _day(day: date) -> str:
         The date as text.
     """
     return f"{day:%a} {day.day} {day:%b}"
+
+
+def _long_day(day: date, today: date) -> str:
+    """Write a date as "Sat 9 Jan", adding the year when it is not this one.
+
+    Args:
+        day: The date.
+        today: Today, to tell if the year needs saying.
+
+    Returns:
+        The date as text.
+    """
+    # Av Med can be half a year off so the year earns its place
+    return _day(day) if day.year == today.year else f"{_day(day)} {day.year}"
+
+
+def _left(day: date, today: date) -> str:
+    """Say how long until a date, as "in 13 days", "today" or "expired 2 days ago".
+
+    Args:
+        day: The date.
+        today: Today.
+
+    Returns:
+        The time left as text.
+    """
+    left = (day - today).days
+    if left == 0:
+        return "today"
+    # Already gone gets said plainly rather than as a minus number
+    return (
+        f"in {_count(left, 'day')}"
+        if left > 0
+        else f"expired {_count(-left, 'day')} ago"
+    )
 
 
 def _dates(days: Sequence[date], sep: str = ", ") -> str:
@@ -473,8 +433,10 @@ def _roster_email(
     body: str,
     text: list[str],
     button: str | None = "Open the roster",
+    system: str = "Roster",
+    unsubscribe_url: str | None = None,
 ) -> resend.Emails.SendParams:
-    """Build a roster email in the same style as the expiry email.
+    """Build a VGS email with the header strip, as used by the roster.
 
     Args:
         to: Recipient address.
@@ -483,6 +445,8 @@ def _roster_email(
         body: Body markup, with outside text already escaped.
         text: Plain text lines for the text part.
         button: Words on the button to the roster, or None for no button.
+        system: Which system it is from, "Roster" or "STARS".
+        unsubscribe_url: Link to put in the footer, if any.
 
     Returns:
         Resend send parameters.
@@ -492,23 +456,29 @@ def _roster_email(
         if button
         else ""
     )
+    footer = f"This is an automated notification from the 661 VGS {system} system."
+    # Expiry emails get a way out but roster emails come with the job
+    leave = (
+        f'<br><a href="{html.escape(unsubscribe_url)}">Unsubscribe</a>'
+        if unsubscribe_url
+        else ""
+    )
     # Text and colours only with no pictures so Outlook has nothing to block
     page = (
         f"<html><head><style>{_ROSTER_CSS}</style></head><body>"
-        '<div class="brand">661 VGS Roster</div>'
+        f'<div class="brand">661 VGS {system}</div>'
         f'<div class="main"><h2>{html.escape(heading)}</h2>{body}{link}'
         '<p class="footer">This is an automated notification from the '
-        f'<a href="{_GITHUB_URL}">661 VGS roster system</a>.</p>'
+        f'<a href="{_GITHUB_URL}">661 VGS {system} system</a>.{leave}</p>'
         "</div></body></html>"
     )
     # Same words again for mail apps that skip the pretty version
     text = [heading, *text]
     if button:
         text.append(f"{button}: {ROSTER_URL}")
-    text += [
-        "This is an automated notification from the 661 VGS roster system.",
-        _GITHUB_URL,
-    ]
+    text += [footer, _GITHUB_URL]
+    if unsubscribe_url:
+        text.append(f"Unsubscribe: {unsubscribe_url}")
     return {
         "from": ROSTER_FROM,
         "to": [to],

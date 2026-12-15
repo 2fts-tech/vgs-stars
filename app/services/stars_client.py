@@ -7,13 +7,14 @@ extracted and enhanced from the exploration notebook.
 import itertools
 import logging
 from datetime import UTC, date, datetime
+from typing import Any
 from urllib.parse import quote
 
 import requests
 from pydantic import ValidationError
 
 from app.config import STARS_API_KEY, STARS_URI
-from app.models.stars import Auth, Person, User
+from app.models.stars import Auth, Currency, Person, User
 
 logger = logging.getLogger(__name__)
 
@@ -237,7 +238,7 @@ def get_people_for_unit(unit_id: str) -> tuple[list[Person], set[str]]:
             logger.warning("No people found for unit %s", unit_id)
             return [], set()
 
-        # ponytail: one batched call, fine for a squadron, split it past ~500 ids.
+        # One big ask is fine for a squadron but split it if we pass about 500
         detail = requests.get(
             url, params={"ids": ",".join(ids)}, headers=auth_header(), timeout=60
         )
@@ -289,7 +290,7 @@ def get_users(user_ids: list[str]) -> list[User]:
     url = f"{STARS_URI}/user/users/"
 
     try:
-        # ponytail: one batched call, fine for a squadron, split it past ~500 ids.
+        # One big ask is fine for a squadron but split it if we pass about 500
         response = requests.get(
             url, params={"ids": ",".join(user_ids)}, headers=auth_header(), timeout=60
         )
@@ -324,16 +325,71 @@ def get_currency_states(
     Raises:
         StarsAPIError: If a request fails.
     """
-    currencies = ",".join(str(currency_id) for currency_id in currency_ids)
-    states: dict[str, dict[int, str]] = {}
+    return {
+        record.get("id", ""): {
+            item.get("id"): item.get("state") for item in record.get("currencies") or []
+        }
+        for record in _currency_records(person_ids, currency_ids)
+    }
+
+
+def get_expiring_currencies(person_ids: list[str]) -> dict[str, list[Currency]]:
+    """Find each person's currencies that STARS has turned amber.
+
+    Args:
+        person_ids: STARS resource IDs.
+
+    Returns:
+        Each person's amber currencies that have an expiry date.
+
+    Raises:
+        StarsAPIError: If a request fails.
+    """
+    expiring: dict[str, list[Currency]] = {}
+    for record in _currency_records(person_ids):
+        # No id means we cannot tell whose it is
+        if not (person_id := record.get("id")):
+            continue
+        for item in record.get("currencies") or []:
+            # Amber is STARS tapping you on the shoulder so that is our cue
+            if item.get("state") != "amber" or not item.get("expiry"):
+                continue
+            try:
+                currency = Currency.model_validate(item)
+            except ValidationError:
+                # One odd record should never cost everyone else their warning
+                logger.error("Unusable STARS currency for %s", person_id)
+                continue
+            expiring.setdefault(person_id, []).append(currency)
+    return expiring
+
+
+def _currency_records(
+    person_ids: list[str], currency_ids: list[int] | None = None
+) -> list[dict[str, Any]]:
+    """Read people's currencies from STARS, every currency unless some are named.
+
+    Args:
+        person_ids: STARS resource IDs.
+        currency_ids: STARS currency ids, or None for all of them.
+
+    Returns:
+        One record per person, with their currencies.
+
+    Raises:
+        StarsAPIError: If a request fails.
+    """
+    records: list[dict[str, Any]] = []
     # Ask for 100 people at a time so the web address never gets too long.
     for batch in itertools.batched(person_ids, 100):
         params = {
             "resourceIDs": ",".join(batch),
-            "currencyIDs": currencies,
             "baseDate": date.today().isoformat(),
             "includeDetails": "false",
         }
+        # Leave the list off and STARS hands over the lot
+        if currency_ids is not None:
+            params["currencyIDs"] = ",".join(str(cid) for cid in currency_ids)
         try:
             response = requests.get(
                 f"{STARS_URI}/qcc/personnel/currencies",
@@ -342,13 +398,8 @@ def get_currency_states(
                 timeout=60,
             )
             response.raise_for_status()
-            records = response.json().get("data") or []
+            records.extend(response.json().get("data") or [])
         except (requests.RequestException, ValueError) as e:
             logger.error("Failed to read currencies from STARS: %s", e)
             raise StarsAPIError(f"Failed to read currencies: {e}") from e
-        for record in records:
-            states[record.get("id")] = {
-                item.get("id"): item.get("state")
-                for item in record.get("currencies") or []
-            }
-    return states
+    return records

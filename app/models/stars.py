@@ -6,7 +6,7 @@ providing type safety and validation for personnel, user, and authorisation data
 
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ResourceType(BaseModel):
@@ -148,3 +148,26 @@ class AuthGroup(BaseModel):
 
     user: User
     auths: list[Auth]
+
+
+class Currency(BaseModel):
+    """One person's standing on one STARS currency, such as Av Med Refresher."""
+
+    id: int
+    name: str
+    state: str
+    expiry: date | None = None
+
+    @field_validator("expiry", mode="before")
+    @classmethod
+    def keep_the_day(cls, value: object) -> object:
+        """Keep just the day, since STARS sometimes stamps expiries at 1am.
+
+        Args:
+            value: The expiry as STARS sent it.
+
+        Returns:
+            The day part of a timestamp, or the value untouched.
+        """
+        # Only the day matters and the clock time is STARS having a moment
+        return value[:10] if isinstance(value, str) else value

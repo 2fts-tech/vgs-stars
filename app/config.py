@@ -44,6 +44,7 @@ ROSTER_JOBS_API_KEY = os.environ["ROSTER_JOBS_API_KEY"]
 CLOUD_TASKS_DISPATCH_DELAY_SECONDS = int(
     os.environ["CLOUD_TASKS_DISPATCH_DELAY_SECONDS"]
 )
+EXPIRY_OPT_OUTS_COLLECTION = "expiry_opt_outs"
 
 # -- Roster --------------------------------------------------------------------
 ROSTER_PEOPLE_COLLECTION = "roster_people"
