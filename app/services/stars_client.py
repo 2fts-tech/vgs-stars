@@ -183,7 +183,13 @@ def get_expiring_auths_by_date(unit_id: str, expiry_date: date) -> list[Auth]:
         return []
 
     # Unpack auths into the pydantic data format
-    auths = [Auth(**auth) for auth in auths_data]
+    auths = []
+    for auth in auths_data:
+        try:
+            auths.append(Auth(**auth))
+        except ValidationError:
+            # One odd record should never cost everyone else their auths
+            logger.error("Unusable STARS auth for %s", auth.get("resourceId"))
     logger.info("Retrieved %d expiring auths", len(auths))
     return auths
 
@@ -331,6 +337,37 @@ def get_currency_states(
         }
         for record in _currency_records(person_ids, currency_ids)
     }
+
+
+def get_currencies(
+    currency_ids: list[int], person_ids: list[str]
+) -> dict[str, list[Currency]]:
+    """Read each person's standing and expiry on some currencies.
+
+    Args:
+        currency_ids: STARS currency ids.
+        person_ids: STARS resource IDs.
+
+    Returns:
+        Each person's currencies, leaving out any they do not hold.
+
+    Raises:
+        StarsAPIError: If a request fails.
+    """
+    held: dict[str, list[Currency]] = {}
+    for record in _currency_records(person_ids, currency_ids):
+        for item in record.get("currencies") or []:
+            # A state of none means it was never given to them
+            if item.get("state") in (None, "none"):
+                continue
+            try:
+                held.setdefault(record.get("id", ""), []).append(
+                    Currency.model_validate(item)
+                )
+            except ValidationError:
+                # One odd record should never cost everyone else their check
+                logger.error("Unusable STARS currency for %s", record.get("id"))
+    return held
 
 
 def get_expiring_currencies(person_ids: list[str]) -> dict[str, list[Currency]]:

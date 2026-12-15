@@ -9,7 +9,7 @@ import itertools
 import logging
 import re
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, timedelta
 from email.utils import formataddr, parseaddr
 from urllib.parse import urljoin
 
@@ -766,6 +766,127 @@ def roster_week_changes_email(
         + _table(["Name", "Date", "Before", "After", "Who and why"], rows),
         [f"{count} {rest}", *lines],
     )
+
+
+# Each name on a check row and when it ran out if STARS knows
+_Lapsed = list[tuple[str, date | None]]
+
+
+def _names(people: _Lapsed, year: int, plain: bool = False) -> str:
+    """List names with each date beside it, greyed out unless plain.
+
+    Args:
+        people: Each name and its expiry, if STARS has one.
+        year: The weekend's year, left off any date that shares it.
+        plain: Commas and no markup, for the text part.
+
+    Returns:
+        The names as a table cell, or as text.
+    """
+
+    def when(day: date) -> str:
+        # A lapse from years back looks fresh without its year
+        return f"{day.day} {day:%b}" + ("" if day.year == year else f" {day.year}")
+
+    if plain:
+        return ", ".join(f"{n} {when(d)}" if d else n for n, d in people)
+    return _Html(
+        "<br>".join(
+            html.escape(name)
+            + (f' <span class="muted">{when(day)}</span>' if day else "")
+            for name, day in people
+        )
+    )
+
+
+# One check as its name and what it covers and whether it is bold and who is short
+_CheckRow = tuple[str, str | None, bool, _Lapsed, _Lapsed]
+
+
+def _check_table(
+    kind: str, rows: Sequence[_CheckRow], year: int
+) -> tuple[str, list[str]]:
+    """Build one weekend checks table with an Expired and a Due column.
+
+    Args:
+        kind: Heading of the first column, "Currency" or "Authorisation".
+        rows: Each row's label, note, bold, expired names and due names.
+        year: The weekend's year, left off any date that shares it.
+
+    Returns:
+        The table, and a line of plain text per row.
+    """
+    cells, text = [], []
+    for label, note, bold, expired, due in rows:
+        name = f"<strong>{html.escape(label)}</strong>" if bold else html.escape(label)
+        cells.append(
+            [
+                _note(name, [note] if note else []),
+                _names(expired, year),
+                _names(due, year),
+            ]
+        )
+        # Plain text keeps the dates so nothing is lost without the table
+        said = [
+            f"{word} {_names(who, year, plain=True)}"
+            for word, who in (("expired", expired), ("due", due))
+            if who
+        ]
+        text.append(f"{label}: {'; '.join(said) or 'all in date'}.")
+    columns = ['<span class="chip n">Expired</span>', '<span class="chip t">Due</span>']
+    return _table([kind, *columns], cells), text
+
+
+def roster_weekend_checks_email(
+    to: str,
+    saturday: date,
+    attending: int,
+    needing: int,
+    tables: Sequence[tuple[str, Sequence[_CheckRow]]],
+) -> resend.Emails.SendParams:
+    """Build the Wednesday email telling DS/DE whose checks need renewing.
+
+    Args:
+        to: Their address.
+        saturday: The Saturday of the coming weekend.
+        attending: How many people said Y for the weekend.
+        needing: How many of them have something to renew.
+        tables: Each table's heading and its rows of label, note, bold, expired, due.
+
+    Returns:
+        Resend send parameters.
+    """
+    sunday = saturday + timedelta(days=1)
+    # Only say the month twice when the weekend straddles two
+    first = (
+        f"{saturday.day}"
+        if saturday.month == sunday.month
+        else f"{saturday.day} {saturday:%b}"
+    )
+    heading = f"Auth/Currency Checks for {first}/{sunday.day} {sunday:%b}"
+    people = _count(attending, "person", "people")
+    verb = "is" if attending == 1 else "are"
+    intro = f"{people} {verb} attending this weekend."
+    if not needing:
+        # Good news gets one line and no tables
+        line = f"{intro} Nobody has checks or authorisations to renew."
+        return _roster_email(
+            to, f"VGS Roster: {heading}", heading, f"<p>{line}</p>", [line]
+        )
+    body = (
+        f"<p><strong>{people}</strong> {verb} attending this weekend. "
+        f"<strong>{needing} of them</strong> {'has' if needing == 1 else 'have'}"
+        " checks or authorisations to renew.</p>"
+    )
+    need = "needs" if needing == 1 else "need"
+    text = [f"{intro} {needing} of them {need} to renew something."]
+    # An empty auth table would just be a header so it stays out
+    for kind, rows in tables:
+        if rows:
+            table, lines = _check_table(kind, rows, saturday.year)
+            body += table
+            text += lines
+    return _roster_email(to, f"VGS Roster: {heading}", heading, body, text)
 
 
 def send_batch(emails: list[resend.Emails.SendParams], idempotency_key: str) -> list:

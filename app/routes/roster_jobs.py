@@ -4,6 +4,7 @@ import asyncio
 import logging
 from datetime import date, datetime
 
+import resend
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
@@ -95,6 +96,9 @@ async def send_reminders() -> RemindersResponse:
     check_ins = await roster_reminders.check_ins(today)
     key = f"batch-roster-reminders/{today}"
     await _send(reminders, summaries, check_ins, today, key)
+    # Midweek gives DS/DE time to chase anyone short before the weekend
+    if today.weekday() == 2:
+        await _send_weekend_checks(today)
     return RemindersResponse(
         reminders=[r.person_id for r in reminders],
         admin_summaries=[AdminSummaryResponse.model_validate(s) for s in summaries],
@@ -156,7 +160,57 @@ async def _send(
                 )
             )
             recipients.append(f"admin summary {summary.title}")
+    await _deliver(emails, recipients, idempotency_key)
 
+
+async def _send_weekend_checks(today: date) -> None:
+    """Email attending DS/DE who on the coming weekend has checks to renew.
+
+    Args:
+        today: Today in the UK.
+
+    Raises:
+        HTTPException: 502 if STARS or Resend fails, so Cloud Scheduler retries.
+    """
+    try:
+        checks = await roster_reminders.weekend_checks(today)
+    except stars_client.StarsAPIError as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Weekend checks failed",
+        ) from e
+    if checks is None:
+        return
+    tables = [("Currency", checks.currencies), ("Authorisation", checks.auths)]
+    emails = [
+        email_service.roster_weekend_checks_email(
+            address, checks.saturday, checks.attending, checks.needing, tables
+        )
+        for _, address in checks.recipients
+    ]
+    # Named after the weekend so a second go never sends it twice
+    await _deliver(
+        emails,
+        [person_id for person_id, _ in checks.recipients],
+        f"batch-roster-weekend-checks/{checks.saturday}",
+    )
+
+
+async def _deliver(
+    emails: list[resend.Emails.SendParams],
+    recipients: list[str],
+    idempotency_key: str,
+) -> None:
+    """Send a batch of emails, logging any that Resend turns away.
+
+    Args:
+        emails: The emails to send.
+        recipients: Who each email is for, as a person id or a label.
+        idempotency_key: Stops a rerun sending the same emails twice.
+
+    Raises:
+        HTTPException: 502 if Resend fails.
+    """
     errors = []
     if emails:
         try:
@@ -167,12 +221,12 @@ async def _send(
         except email_service.EmailServiceError as e:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Reminder emails failed",
+                detail="Emails failed",
             ) from e
         for error in errors:
             # Logged by person id, never by address.
             logger.error(
-                "Reminder not sent to %s: %s",
+                "Email not sent to %s: %s",
                 recipients[error["index"]],
                 error["message"],
             )

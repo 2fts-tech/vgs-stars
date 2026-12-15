@@ -71,6 +71,49 @@ ROSTER_DUTY_CURRENCY_ID = 20417
 # STARS currencies: 31 Day Check (Grade 2) for G2; Last Flew (31D) and CofC for G1.
 ROSTER_G2_CURRENCY_ID = 22420
 ROSTER_G1_CURRENCY_IDS = (19950, 23255)
+# Rows of the Wednesday weekend checks email in order with the top two always shown
+ROSTER_CHECK_CURRENCIES = (
+    (23225, "VGS Current to Fly"),
+    (25055, "VGS Current to Supervise"),
+    (22420, "31 Day Check (Grade 2)"),
+    (19950, "Last Flew (31D)"),
+    (19958, "90 Day Check"),
+    (19952, "SCT PLF"),
+    (23271, "Skylaunch Winching"),
+    (23253, "FSIC (2 FTS)"),
+    (23254, "ICC (2 FTS)"),
+    (23255, "C of C (2 FTS)"),
+    (19953, "FAT"),
+    (19965, "CQT"),
+    (20417, "FSC / FLAC"),
+    (19962, "Last MAGS Provision"),
+    (19963, "Last MAGS Stds"),
+    (8295, "Av Med Refresher"),
+    (23221, "Av Med Form"),
+    (19966, "Abandon / Canopy Drill"),
+    (5916, "Medical"),
+    (1724, "Human Factors Trg"),
+)
+# Medical and Human Factors with no date are just noise so they stay out
+ROSTER_CHECK_SKIP_UNDATED = frozenset({5916, 1724})
+# Grouped auth rows with their name and what they cover and what counts towards them
+ROSTER_CHECK_GROUPS = (
+    (
+        "Current to Service Aircraft",
+        "AFS01, AM001, AM005, AM01, B011, 4820 and Quality Assurance Brief",
+        ("AFS01", "AM001", "AM005", "AM01", "B011"),
+        (17681, 1081),
+    ),
+    ("Current to Coordinate", "AM012, AM013, AM03", ("AM012", "AM013", "AM03"), ()),
+    (
+        "Current to Drive",
+        "Driving Licence Summary Uploaded, Airfield Access Permit",
+        (),
+        (22138, 22379),
+    ),
+)
+# Auths that get a row of their own after the groups
+ROSTER_CHECK_AUTHS = ("C005", "E004")
 # Reminders go out for everyone on days whose ordinal divides by this.
 ROSTER_REMINDER_EVERY_DAYS = int(os.environ["ROSTER_REMINDER_EVERY_DAYS"])
 if ROSTER_REMINDER_EVERY_DAYS < 1:

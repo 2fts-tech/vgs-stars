@@ -13,9 +13,11 @@ from app.config import (
     ROSTER_AVAILABILITY_COLLECTION,
     ROSTER_COURSES_COLLECTION,
     ROSTER_MONTHS_COLLECTION,
+    ROSTER_PEOPLE_COLLECTION,
     STARS_ORG_UNIT_ID,
 )
-from app.services import roster_months
+from app.models.stars import Auth, Currency
+from app.services import roster_months, stars_client
 from tests.conftest import (
     ADMIN_EMAIL,
     ADMIN_ID,
@@ -368,6 +370,162 @@ def test_a_tbc_check_in_emails_once_on_its_day(client, seed, freeze_in, batch, m
     )
     _run(client)
     batch.assert_not_called()
+
+
+def _say(seed, person_id: str, answers: dict[str, str]) -> None:
+    """Seed one person's answers for dates in one month.
+
+    Args:
+        seed: The emulator client.
+        person_id: Whose answers they are.
+        answers: Each ISO date and its answer.
+    """
+    month = next(iter(answers))[:7]
+    seed.collection(ROSTER_AVAILABILITY_COLLECTION).document(
+        f"{STARS_ORG_UNIT_ID}:{month}:{person_id}"
+    ).set(
+        {
+            "squadronId": STARS_ORG_UNIT_ID,
+            "month": month,
+            "personId": person_id,
+            "entries": {
+                day: {
+                    "status": status,
+                    "updatedBy": person_id,
+                    "updatedByName": person_id,
+                    "updatedAt": "2027-01-01T00:00:00+00:00",
+                }
+                for day, status in answers.items()
+            },
+            "pending": {},
+        }
+    )
+
+
+def _auth(person_id: str, name: str, expiry: str) -> Auth:
+    """Build a 2 FTS auth as STARS returns it.
+
+    Args:
+        person_id: Who holds it.
+        name: Its STARS name, code first.
+        expiry: When it runs out, as an ISO date.
+
+    Returns:
+        The auth.
+    """
+    return Auth.model_validate(
+        {
+            "id": 1,
+            "mapId": 1,
+            "mapName": name,
+            "state": "Current",
+            "currencyState": "Current",
+            "mapLevel": "Aircrew",
+            "resourceId": person_id,
+            "resourceName": person_id,
+            "orgUnitId": 1,
+            "orgUnit": "2 FTS",
+            "expiry": expiry,
+        }
+    )
+
+
+def test_wednesday_tells_attending_ds_de_who_needs_checks(
+    client, seed, freeze_in, batch, mocker
+):
+    """Only DS/DE with a Y hear about it, and only attendees are listed."""
+    freeze_in(20)
+    mocker.patch.object(roster_months, "uk_today", return_value=date(2027, 3, 3))
+    people = seed.collection(ROSTER_PEOPLE_COLLECTION)
+    for person_id, name in [("p-3", "{Grnd} <b>Fox</b>"), ("p-4", "[U/T] Nope")]:
+        people.document(f"{STARS_ORG_UNIT_ID}:{person_id}").set(
+            {"squadronId": STARS_ORG_UNIT_ID, "personId": person_id, "name": name}
+        )
+    _say(seed, ADMIN_ID, {"2027-03-06": "Y"})
+    _say(seed, MEMBER_ID, {"2027-03-06": "N", "2027-03-07": "Y"})
+    _say(seed, "p-3", {"2027-03-06": "Y"})
+    _say(seed, "p-4", {"2027-03-06": "N"})
+    red_fly = Currency(id=23225, name="VGS Current to Fly", state="red")
+    mocker.patch.object(
+        stars_client,
+        "get_currencies",
+        return_value={
+            ADMIN_ID: [
+                Currency(id=20417, name="FSC / FLAC", state="green"),
+                Currency(id=23225, name="Fly", state="amber", expiry=date(2027, 3, 10)),
+                Currency(id=19958, name="90", state="green", expiry=date(2027, 3, 15)),
+            ],
+            MEMBER_ID: [
+                red_fly,
+                Currency(id=20417, name="FSC / FLAC", state="red"),
+                Currency(id=5916, name="Medical", state="red"),
+                Currency(id=19958, name="90", state="red", expiry=date(2027, 2, 1)),
+            ],
+            "p-3": [red_fly, Currency(id=1081, name="QAB", state="red")],
+            "p-4": [red_fly],
+        },
+    )
+    mocker.patch.object(
+        stars_client,
+        "get_expiring_auths_by_date",
+        return_value=[
+            _auth(MEMBER_ID, "AFS01 A/crew auth'd", "2027-03-12"),
+            _auth(ADMIN_ID, "AFS01 A/crew auth'd", "2027-03-15"),
+            _auth(MEMBER_ID, "AM002 SYE Gnd handling", "2027-01-01"),
+        ],
+    )
+
+    _run(client)
+
+    emails, options = batch.call_args.args
+    assert options["idempotency_key"] == "batch-roster-weekend-checks/2027-03-06/0"
+    assert [email["to"] for email in emails] == [[ADMIN_EMAIL]]
+    email = emails[0]
+    assert email["subject"] == "VGS Roster: Auth/Currency Checks for 6/7 Mar"
+    assert "3 people are attending this weekend. 3 of them" in email["text"]
+    assert f"VGS Current to Fly: expired {MEMBER_NAME}; due J Doe 10 Mar." in (
+        email["text"]
+    )
+    assert f"90 Day Check: expired {MEMBER_NAME} 1 Feb." in email["text"]
+    assert (
+        "Current to Service Aircraft: expired {Grnd} <b>Fox</b>; "
+        f"due {MEMBER_NAME} 12 Mar." in email["text"]
+    )
+    assert "{Grnd} &lt;b&gt;Fox&lt;/b&gt;" in email["html"]
+    for left_out in ("<b>Fox", "Medical", "AM002", "Nope"):
+        assert left_out not in email["html"]
+
+
+@pytest.mark.usefixtures("batch")
+def test_weekend_checks_wait_for_wednesday(client, seed, freeze_in, mocker):
+    """A Thursday run never looks at anyone's checks."""
+    freeze_in(20)
+    mocker.patch.object(roster_months, "uk_today", return_value=date(2027, 3, 4))
+    _say(seed, ADMIN_ID, {"2027-03-06": "Y"})
+    currencies = mocker.patch.object(stars_client, "get_currencies")
+
+    _run(client)
+
+    currencies.assert_not_called()
+
+
+def test_a_stars_outage_still_sends_reminders_then_retries(
+    client, seed, freeze_in, batch, mocker
+):
+    """The freeze-day email goes out and the run fails so the checks try again."""
+    freeze_in(30)
+    mocker.patch.object(roster_months, "uk_today", return_value=date(2027, 3, 3))
+    _say(seed, MEMBER_ID, {"2027-03-06": "Y"})
+    mocker.patch.object(
+        stars_client, "get_currencies", side_effect=stars_client.StarsAPIError
+    )
+
+    response = client.post("/roster/tasks/reminders", headers=JOBS)
+
+    assert response.status_code == 502
+    emails, _ = batch.call_args.args
+    assert [email["to"] for email in emails] == [[ADMIN_EMAIL]]
+    assert emails[0]["subject"] == "VGS Roster: A roster has frozen with gaps"
 
 
 @pytest.mark.usefixtures("seed")
