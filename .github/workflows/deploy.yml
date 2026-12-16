@@ -55,6 +55,7 @@ jobs:
             --region "$REGION" \
             --platform managed \
             --allow-unauthenticated \
+            --service-account vgs-stars-api@vgs-stars-dev.iam.gserviceaccount.com \
             --memory 512Mi \
             --cpu 1 \
             --timeout 300 \
@@ -63,7 +64,7 @@ jobs:
             --concurrency 80 \
             --cpu-throttling \
             --env-vars-file deploy/env-dev.yaml \
-            --set-secrets "STARS_API_KEY=stars-api-key:latest,STARS_URI=stars-uri:latest,STARS_ORG_UNIT_ID=stars-org-unit-id:latest,RESEND_API_KEY=resend-api-key:latest,CLOUD_TASKS_QUEUE_PATH=cloud-tasks-queue-path:latest,CLOUD_TASKS_API_KEY=cloud-tasks-api-key:latest,ROSTER_JOBS_API_KEY=roster-jobs-api-key:latest"
+            --set-secrets "STARS_API_KEY=stars-api-key:latest,STARS_URI=stars-uri:latest,STARS_ORG_UNIT_ID=stars-org-unit-id:latest,RESEND_API_KEY=resend-api-key:latest,CLOUD_TASKS_QUEUE_PATH=cloud-tasks-queue-path:latest"
 
           # Pinned traffic would otherwise leave every new revision serving nothing.
           gcloud run services update-traffic "$SERVICE" \

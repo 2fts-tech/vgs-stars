@@ -157,13 +157,13 @@ The API is designed to be triggered externally. Example schedulers:
 The roster jobs are set up once with:
 
 ```bash
-SERVICE_URL=$(gcloud run services describe vgs-stars-api --project=vgs-stars-dev --region=europe-west2 --format='value(status.url)')
-ROSTER_JOBS_API_KEY=$(gcloud secrets versions access latest --secret=roster-jobs-api-key --project=vgs-stars-dev)
+SERVICE_URL=https://vgs-stars-api-746685680538.europe-west2.run.app
 for job in "roster-sync-people 0 6 sync-people" "roster-reminders 0 9 reminders"; do
   set -- $job
   gcloud scheduler jobs create http "$1" --project=vgs-stars-dev --location=europe-west2 \
     --schedule="$2 $3 * * *" --time-zone=Europe/London --http-method=POST \
-    --uri="$SERVICE_URL/roster/tasks/$4" --headers="X-API-Key=$ROSTER_JOBS_API_KEY" \
+    --uri="$SERVICE_URL/roster/tasks/$4" --oidc-token-audience="$SERVICE_URL" \
+    --oidc-service-account-email=vgs-stars-api@vgs-stars-dev.iam.gserviceaccount.com \
     --attempt-deadline=300s --max-retry-attempts=3 --min-backoff=5m
 done
 ```
@@ -235,7 +235,7 @@ gcloud firestore databases restore --source-backup=projects/vgs-stars-dev/locati
 
 ## Managing Users
 
-All endpoints except `/health` require an API key stored in Firestore. Keys live in the `users` collection with fields `name` and `api_key` (hashed). To create one:
+Scheduled jobs and queued tasks sign in with a Google token from `vgs-stars-api@vgs-stars-dev.iam.gserviceaccount.com`. Every other endpoint except `/health` requires an API key stored in Firestore. Keys live in the `users` collection with fields `name` and `api_key` (hashed). To create one:
 
 1) Ensure your `.env` has Google Cloud settings configured, then install deps: `poetry install`.
 2) Run the helper and follow the prompt:

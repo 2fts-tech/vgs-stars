@@ -123,7 +123,7 @@ async def send_notification(request: SendNotificationRequest) -> dict:
     logger.info("Received send-notification request for batch %s", request.batch_id)
 
     try:
-        # This endpoint is called by Cloud Tasks using the API key header.
+        # Our email queue calls this to send each batch
         result = await notification_service.send_notification_batch(request.batch_id)
         if not result.get("success"):
             raise HTTPException(status_code=404, detail=result.get("error"))

@@ -1,4 +1,4 @@
-"""Roster jobs that Cloud Scheduler and Cloud Tasks call with the jobs key."""
+"""Roster jobs started by our own timers and email queue."""
 
 import asyncio
 import logging

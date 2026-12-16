@@ -9,6 +9,7 @@ import logging
 import os
 import sys
 from datetime import datetime as dt
+from urllib.parse import urljoin
 
 # -- STARS API -----------------------------------------------------------------
 STARS_URI = os.environ["STARS_URI"]
@@ -36,11 +37,12 @@ CLOUD_TASKS_QUEUE_PATH = os.environ["CLOUD_TASKS_QUEUE_PATH"]
 
 # -- Cloud Tasks ---------------------------------------------------------------
 CLOUD_TASKS_TARGET_URL = os.environ["CLOUD_TASKS_TARGET_URL"]
-CLOUD_TASKS_API_KEY = os.environ["CLOUD_TASKS_API_KEY"]
 # Codes and change emails, so neither waits behind expiry emails.
 CLOUD_TASKS_SIGNIN_QUEUE_PATH = os.environ["CLOUD_TASKS_SIGNIN_QUEUE_PATH"]
-# Sign-in emails get their own key, so a STARS key cannot send them.
-ROSTER_JOBS_API_KEY = os.environ["ROSTER_JOBS_API_KEY"]
+# The only account whose Google tokens may run scheduled jobs and queued tasks
+JOBS_SERVICE_ACCOUNT = os.environ["JOBS_SERVICE_ACCOUNT"]
+# Our own address so a token made for some other service is turned away
+JOBS_AUDIENCE = urljoin(CLOUD_TASKS_TARGET_URL, "/").rstrip("/")
 CLOUD_TASKS_DISPATCH_DELAY_SECONDS = int(
     os.environ["CLOUD_TASKS_DISPATCH_DELAY_SECONDS"]
 )
