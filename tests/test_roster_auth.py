@@ -8,9 +8,13 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
 import pytest
+from google.auth import exceptions as google_exceptions
 
 from app.config import (
+    API_KEY_HEADER_NAME,
     DATABASE_USERS_COLLECTION,
+    JOBS_AUDIENCE,
+    JOBS_SERVICE_ACCOUNT,
     ROSTER_CODES_COLLECTION,
     ROSTER_REMEMBER_DEVICE_DAYS,
     ROSTER_SESSION_HOURS,
@@ -298,6 +302,48 @@ def test_key_with_no_scopes_is_refused(client, seed):
     assert response.status_code == 401
 
 
+def test_jobs_sign_in_with_a_google_token_from_our_own_account(client, mocker):
+    """Scheduled jobs and queued tasks show a Google token rather than a key."""
+    verify = mocker.patch(
+        "app.security.id_token.verify_oauth2_token",
+        return_value={"email": JOBS_SERVICE_ACCOUNT, "email_verified": True},
+    )
+    bearer = {"Authorization": "Bearer google-token"}
+
+    assert client.get("/", headers=bearer).status_code == 200
+    assert verify.call_args.args[2] == JOBS_AUDIENCE
+
+    verify.return_value = {"email": "someone@example.com", "email_verified": True}
+    assert client.get("/", headers=bearer).status_code == 401
+
+    verify.side_effect = ValueError("Token expired")
+    assert client.get("/", headers=bearer).status_code == 401
+
+    verify.side_effect = google_exceptions.TransportError("Google is down")
+    assert client.get("/", headers=bearer).status_code == 503
+
+    # Roster routes still want their key and never ask Google
+    calls = verify.call_count
+    assert client.get("/roster/months", headers=bearer).status_code == 401
+    assert verify.call_count == calls
+
+
+def test_queued_tasks_carry_a_google_token_and_no_key(mocker):
+    """Queued tasks sign in as the jobs account and never carry an API key."""
+    # Build the real task but hand it to a pretend Google
+    mocker.stop(cloud_tasks._enqueue)  # pylint: disable=protected-access
+    tasks_client = mocker.patch("app.services.cloud_tasks._client").return_value
+
+    cloud_tasks.enqueue_signin_code("123456", "code-key")
+
+    task = tasks_client.create_task.call_args.kwargs["request"]["task"]
+    assert task["http_request"]["oidc_token"] == {
+        "service_account_email": JOBS_SERVICE_ACCOUNT,
+        "audience": JOBS_AUDIENCE,
+    }
+    assert API_KEY_HEADER_NAME not in task["http_request"]["headers"]
+
+
 def test_send_code_task_emails_only_a_real_code_to_its_owner(
     client, seed, sent, queued
 ):
@@ -311,7 +357,6 @@ def test_send_code_task_emails_only_a_real_code_to_its_owner(
     )
     nonce = _request_code(client).json()["nonce"]
     url, body = queued[-1]
-    assert cloud_tasks._enqueue.call_args.args[3] == JOBS_KEY
     wrong_code = f"{(int(body['code']) + 1) % 1_000_000:06d}"
     record = seed.collection(ROSTER_CODES_COLLECTION).document(body["key"])
 

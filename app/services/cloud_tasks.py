@@ -11,13 +11,12 @@ from google.cloud import tasks_v2
 from google.protobuf import timestamp_pb2
 
 from app.config import (
-    API_KEY_HEADER_NAME,
-    CLOUD_TASKS_API_KEY,
     CLOUD_TASKS_QUEUE_PATH,
     CLOUD_TASKS_SIGNIN_QUEUE_PATH,
     CLOUD_TASKS_TARGET_URL,
+    JOBS_AUDIENCE,
+    JOBS_SERVICE_ACCOUNT,
     ROSTER_CHANGES_QUIET_MINUTES,
-    ROSTER_JOBS_API_KEY,
 )
 
 logger = logging.getLogger(__name__)
@@ -33,16 +32,13 @@ def _client() -> tasks_v2.CloudTasksClient:
     return tasks_v2.CloudTasksClient()
 
 
-def _enqueue(
-    queue: str, url: str, body: dict, api_key: str, delay_seconds: int = 0
-) -> str:
+def _enqueue(queue: str, url: str, body: dict, delay_seconds: int = 0) -> str:
     """Queue a Cloud Task that POSTs a JSON body back to this service.
 
     Args:
         queue: Full resource path of the queue.
         url: Target URL the task calls.
         body: JSON body to send.
-        api_key: Key sent with the task, allowed to call its route.
         delay_seconds: Delay from now before dispatching the task.
 
     Returns:
@@ -50,17 +46,17 @@ def _enqueue(
     """
     client = _client()
 
-    headers = {
-        "Content-Type": "application/json",
-        API_KEY_HEADER_NAME: api_key,
-    }
-
     task: Dict[str, Any] = {
         "http_request": {
             "http_method": tasks_v2.HttpMethod.POST,
             "url": url,
-            "headers": headers,
+            "headers": {"Content-Type": "application/json"},
             "body": json.dumps(body).encode(),
+            # Google signs a fresh pass each send so the task keeps nothing to steal
+            "oidc_token": {
+                "service_account_email": JOBS_SERVICE_ACCOUNT,
+                "audience": JOBS_AUDIENCE,
+            },
         }
     }
 
@@ -91,7 +87,6 @@ def enqueue_send_notification(batch_id: str, delay_seconds: int) -> str:
         CLOUD_TASKS_QUEUE_PATH,
         CLOUD_TASKS_TARGET_URL,
         {"batch_id": batch_id},
-        CLOUD_TASKS_API_KEY,
         delay_seconds,
     )
     logger.info("Queued task %s for batch %s", name, batch_id)
@@ -111,7 +106,7 @@ def enqueue_signin_code(code: str, key: str) -> str:
     # Cloud Tasks calls this same service, so its target URL gives us our own base.
     url = urljoin(CLOUD_TASKS_TARGET_URL, "/roster/tasks/send-code")
     body = {"code": code, "key": key}
-    task_name = _enqueue(CLOUD_TASKS_SIGNIN_QUEUE_PATH, url, body, ROSTER_JOBS_API_KEY)
+    task_name = _enqueue(CLOUD_TASKS_SIGNIN_QUEUE_PATH, url, body)
     logger.info("Queued sign-in code task %s", task_name)
     return task_name
 
@@ -128,8 +123,6 @@ def enqueue_roster_email(path: str, body: dict) -> str:
     """
     url = urljoin(CLOUD_TASKS_TARGET_URL, path)
     delay = ROSTER_CHANGES_QUIET_MINUTES * 60
-    name = _enqueue(
-        CLOUD_TASKS_SIGNIN_QUEUE_PATH, url, body, ROSTER_JOBS_API_KEY, delay
-    )
+    name = _enqueue(CLOUD_TASKS_SIGNIN_QUEUE_PATH, url, body, delay)
     logger.info("Queued roster email task %s", name)
     return name

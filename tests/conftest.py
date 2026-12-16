@@ -29,8 +29,9 @@ os.environ.setdefault(
 os.environ.setdefault(
     "CLOUD_TASKS_TARGET_URL", "https://test.example.com/api/send_notification"
 )
-os.environ.setdefault("CLOUD_TASKS_API_KEY", "test_cloud_tasks_key")
-os.environ.setdefault("ROSTER_JOBS_API_KEY", "test-roster-jobs-key")
+os.environ.setdefault(
+    "JOBS_SERVICE_ACCOUNT", "jobs@vgs-stars-test.iam.gserviceaccount.com"
+)
 os.environ.setdefault("CLOUD_TASKS_DISPATCH_DELAY_SECONDS", "20")
 os.environ.setdefault(
     "CLOUD_TASKS_SIGNIN_QUEUE_PATH", "projects/test/locations/test/queues/signin"
@@ -167,7 +168,7 @@ def queued(mocker):
     """
     tasks = []
 
-    def record(_queue, url, body, _api_key, _delay_seconds=0):
+    def record(_queue, url, body, _delay_seconds=0):
         tasks.append((url, body))
         return f"task-{len(tasks)}"
 

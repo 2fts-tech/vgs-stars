@@ -47,7 +47,7 @@ router = APIRouter(
     dependencies=[Depends(require_scope(SCOPE_ROSTER_READ))],
 )
 
-# Only the background jobs key can call these routes, and nothing else.
+# Only our own timed jobs and email queue can call these
 tasks_router = APIRouter(
     prefix="/roster/tasks",
     tags=["roster"],
