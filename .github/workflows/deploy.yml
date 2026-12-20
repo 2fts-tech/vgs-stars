@@ -54,7 +54,6 @@ jobs:
             --project "$PROJECT_ID" \
             --region "$REGION" \
             --platform managed \
-            --allow-unauthenticated \
             --service-account vgs-stars-api@vgs-stars-dev.iam.gserviceaccount.com \
             --memory 512Mi \
             --cpu 1 \
