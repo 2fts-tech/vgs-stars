@@ -160,21 +160,26 @@ def check_repair(  # pylint: disable=too-many-arguments,too-many-positional-argu
     supervisor: QualificationRecord | None,
     now: datetime,
 ):
-    """A repair needs a C005 worker and a different C005 supervisor.
+    """A repair needs a C005 supervisor and a different, C005 worker.
 
-    Rolling currency isn't needed. This checks the named people, not whoever
-    records the repair.
+    The worker may instead be a trainee, with no quals at all, when the
+    supervisor also holds E004 or C003. Rolling currency isn't needed. This
+    checks the named people, not whoever records the repair.
     """
     if worker_id == supervisor_id:
         raise refuse("repair_same_person", "The repair supervisor can't be the worker.")
-    if not _valid(effective_qualifications(worker, now), "c005"):
-        raise refuse(
-            "repair_worker_unqualified", "The repair worker needs a valid C005."
-        )
-    if not _valid(effective_qualifications(supervisor, now), "c005"):
+    supervising = effective_qualifications(supervisor, now)
+    if not _valid(supervising, "c005"):
         raise refuse(
             "repair_supervisor_unqualified",
             "The repair supervisor needs a valid C005.",
+        )
+    if _valid(supervising, "e004", "c003"):
+        return
+    if not _valid(effective_qualifications(worker, now), "c005"):
+        raise refuse(
+            "repair_worker_unqualified",
+            "The repair worker needs a valid C005, or an instructor supervising.",
         )
 
 

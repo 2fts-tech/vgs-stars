@@ -319,6 +319,26 @@ class TestRepair:
             repair(worker, c005("green"))
         assert_refused(excinfo, "repair_worker_unqualified")
 
+    @pytest.mark.parametrize("qual", ["e004", "c003"])
+    @pytest.mark.parametrize("state", [*INVALID, "no cache"])
+    def test_trainee_worker_allowed_under_instructor(self, qual, state):
+        """A trainee with no quals may work under a C005 instructor supervisor."""
+        worker = None if state == "no cache" else c005(state)
+        instructor = QualificationRecord(
+            checked_at=NOW, c005=status("green"), **{qual: status("amber")}
+        )
+        assert repair(worker, instructor) is None
+
+    @pytest.mark.parametrize("state", INVALID)
+    def test_instructor_supervisor_still_needs_c005(self, state):
+        """E004 without C005 can't supervise, even with a C005 worker."""
+        supervisor = QualificationRecord(
+            checked_at=NOW, c005=INVALID[state], e004=status("green")
+        )
+        with pytest.raises(HTTPException) as excinfo:
+            repair(c005("green"), supervisor)
+        assert_refused(excinfo, "repair_supervisor_unqualified")
+
     def test_worker_cannot_supervise_themselves(self):
         """Worker cannot supervise themselves."""
         with pytest.raises(HTTPException) as excinfo:
