@@ -166,8 +166,6 @@ async def sync_people(unit_id: str = STARS_ORG_UNIT_ID) -> tuple[int, int]:
             initials=person.initials,
             rank=person.rank,
             instruct_cat=person.instruct_cat or grade,
-            service_number=person.service_number,
-            org_unit_id=str(person.org_unit_id),
         )
         # role is excluded and merge is on, so a rerun keeps admins still in STARS.
         skip = {"role"} if person.user_id in emails else {"role", "email"}

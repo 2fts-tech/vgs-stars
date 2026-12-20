@@ -87,9 +87,8 @@ The roster shows nobody until the squadron is copied over from STARS. The
 gcloud scheduler jobs run roster-sync-people --project=vgs-stars-dev --location=europe-west2
 ```
 
-It copies everyone in your unit with their rank, initials, instructor
-category, service number and STARS home unit, and marks anyone who has left
-as inactive. It does the same for every squadron registered in `units`; the
+It copies everyone in your unit with their rank, initials and instructor
+category, and marks anyone who has left as inactive. It does the same for every squadron registered in `units`; the
 roster still shows only your unit. If one squadron fails, the others still
 sync, and the response lists it under `failedUnits`.
 

@@ -314,8 +314,8 @@ def _unit_lists(
 
 @needs_emulator
 @pytest.mark.asyncio
-async def test_sync_stores_service_number_and_home_unit(seed, mocker):
-    """Another unit's people are cached under that unit, with STARS identifiers."""
+async def test_another_units_people_are_cached_under_that_unit(seed, mocker):
+    """The unit is the home unit, and the STARS person id is the identifier."""
     record = _record(
         "p-5", "p-5", serviceNumber="30012345", orgUnitId=999, orgUnit="999 VGS"
     )
@@ -331,8 +331,10 @@ async def test_sync_stores_service_number_and_home_unit(seed, mocker):
     stored = seed.collection(ROSTER_PEOPLE_COLLECTION).document("999:p-5").get()
     document = stored.to_dict()
     assert document["squadronId"] == "999"
-    assert document["serviceNumber"] == "30012345"
-    assert document["orgUnitId"] == "999"
+    assert document["personId"] == "p-5"
+    # Service numbers can change and loans don't matter, so neither is kept.
+    assert "serviceNumber" not in document
+    assert "orgUnitId" not in document
     assert document["isActive"] is True
 
 
