@@ -36,6 +36,11 @@ os.environ.setdefault("CLOUD_TASKS_DISPATCH_DELAY_SECONDS", "20")
 os.environ.setdefault(
     "CLOUD_TASKS_SIGNIN_QUEUE_PATH", "projects/test/locations/test/queues/signin"
 )
+os.environ.setdefault("CLERK_ISSUER", "https://clerk.test.example.com")
+os.environ.setdefault("CLERK_AUDIENCE", "eagle-test")
+os.environ.setdefault(
+    "CLERK_JWKS_URL", "https://clerk.test.example.com/.well-known/jwks.json"
+)
 # Only used against the Firestore emulator, which needs a project to namespace by.
 os.environ.setdefault("GOOGLE_CLOUD_PROJECT", "vgs-stars-test")
 

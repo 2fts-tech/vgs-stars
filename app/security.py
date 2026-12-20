@@ -3,6 +3,7 @@
 import asyncio
 import logging
 
+import jwt
 from fastapi import Depends, HTTPException, Request, Security, status
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from google.auth import exceptions as google_exceptions
@@ -11,13 +12,17 @@ from google.oauth2 import id_token
 
 from app.config import (
     API_KEY_HEADER_NAME,
+    CLERK_AUDIENCE,
+    CLERK_ISSUER,
+    CLERK_JWKS_URL,
     JOBS_AUDIENCE,
     JOBS_SERVICE_ACCOUNT,
     SCOPE_ROSTER_JOBS,
     SCOPE_STARS,
 )
+from app.models.identity import Principal
 from app.models.roster import Role
-from app.services import api_keys, roster_auth
+from app.services import api_keys, identity, roster_auth
 
 logger = logging.getLogger(__name__)
 
@@ -248,3 +253,103 @@ async def require_admin(session: dict = Depends(verify_session)) -> dict:
             detail="Admins only",
         )
     return session
+
+
+# Asymmetric only, so a token signed with the public key as an HMAC secret fails
+CLERK_ALGORITHMS = ["RS256", "RS384", "RS512", "ES256", "ES384", "ES512"]
+
+
+def new_clerk_key_client() -> jwt.PyJWKClient:
+    """Build the client that fetches and caches Clerk's signing keys.
+
+    Returns:
+        A client holding the key set for an hour; an unknown key id refetches.
+    """
+    return jwt.PyJWKClient(CLERK_JWKS_URL, cache_keys=True, lifespan=3600, timeout=5)
+
+
+_clerk_keys = new_clerk_key_client()
+
+
+async def verify_clerk_token(
+    credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
+) -> dict:
+    """Check an EAGLE caller's Clerk token without calling Clerk.
+
+    Args:
+        credentials: Bearer credentials from the Authorization header, if any.
+
+    Returns:
+        The token's claims, including ``sub``, ``email`` and ``email_verified``.
+
+    Raises:
+        HTTPException: 401 if the token is absent, badly signed, expired or made
+            by or for someone else, or 503 if Clerk's keys can't be fetched.
+    """
+    invalid = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail={"detail": "Sign-in required", "code": "invalid_token"},
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    if not credentials:
+        raise invalid
+
+    token = credentials.credentials
+    try:
+        # A key fetch is slow so everyone else carries on meanwhile
+        signing_key = await asyncio.to_thread(
+            _clerk_keys.get_signing_key_from_jwt, token
+        )
+        return jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=CLERK_ALGORITHMS,
+            issuer=CLERK_ISSUER.rstrip("/"),
+            audience=CLERK_AUDIENCE,
+            leeway=10,
+            options={"require": ["exp", "iat", "sub"]},
+        )
+    except jwt.PyJWKClientConnectionError as exc:
+        logger.error("Could not fetch Clerk signing keys: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"detail": "Authentication unavailable", "code": "auth_unavailable"},
+        ) from exc
+    except jwt.PyJWTError as exc:
+        # Only the kind of failure, never the token itself
+        logger.warning("Clerk token refused: %s", type(exc).__name__)
+        raise invalid from exc
+
+
+async def require_principal(claims: dict = Depends(verify_clerk_token)) -> Principal:
+    """Resolve a Clerk caller to the STARS person they are.
+
+    Args:
+        claims: The verified token's claims.
+
+    Returns:
+        The caller, as their person record stands now.
+
+    Raises:
+        HTTPException: 403 ``identity_unlinked`` if the account isn't linked and
+            can't be matched to exactly one person, or 503 if Firestore is down.
+    """
+    try:
+        principal = await identity.resolve(claims)
+    except Exception as exc:  # pragma: no cover - defensive logging
+        logger.error("Identity lookup failed: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"detail": "Authentication unavailable", "code": "auth_unavailable"},
+        ) from exc
+
+    if principal is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "detail": "This account isn't linked to a STARS person. "
+                "Ask your unit admin to link it.",
+                "code": "identity_unlinked",
+            },
+        )
+    return principal

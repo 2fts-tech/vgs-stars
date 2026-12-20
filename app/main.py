@@ -22,6 +22,7 @@ from app.routes import (
 )
 from app.security import require_scope
 from app.services import database
+from app.winch import links as winch_links
 
 # Configure logging as early as possible.
 configure_logging()
@@ -124,6 +125,7 @@ app.include_router(roster.tasks_router)
 app.include_router(roster_jobs.router)
 app.include_router(roster_courses.router)
 app.include_router(roster_changes.router)
+app.include_router(winch_links.router)
 
 
 # Root endpoint
