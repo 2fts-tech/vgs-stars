@@ -88,7 +88,9 @@ gcloud scheduler jobs run roster-sync-people --project=vgs-stars-dev --location=
 ```
 
 It copies everyone in your unit with their rank, initials and instructor
-category, and marks anyone who has left as inactive.
+category, and marks anyone who has left as inactive. It does the same for every squadron registered in `units`; the
+roster still shows only your unit. If one squadron fails, the others still
+sync, and the response lists it under `failedUnits`.
 
 Next, choose who can run the roster. In the Firestore console, open the
 `roster_people` collection and set `role` to `admin` on each of them. Admins

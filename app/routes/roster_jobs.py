@@ -6,7 +6,7 @@ from datetime import date, datetime
 
 import resend
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from app.config import ROSTER_DUTY_CURRENCY_ID, SCOPE_ROSTER_JOBS
@@ -35,6 +35,7 @@ class SyncPeopleResponse(BaseModel):
 
     synced: int
     deactivated: int
+    failed_units: list[str] = Field(default_factory=list, alias="failedUnits")
 
 
 class AdminSummaryResponse(BaseModel):
@@ -72,13 +73,18 @@ class SendOpenedRequest(BaseModel):
 
 @router.post("/sync-people", response_model=SyncPeopleResponse)
 async def sync_people() -> SyncPeopleResponse:
-    """Copy the squadron from STARS into the people cache.
+    """Copy the roster's squadron and every registered unit from STARS.
+
+    A unit that fails is listed and logged as an error, which raises the alert;
+    the response is still 200 so the other units' work stands.
 
     Returns:
-        How many people were synced and newly marked inactive.
+        How many people were synced and newly marked inactive, and failed units.
     """
-    synced, deactivated = await roster_auth.sync_people()
-    return SyncPeopleResponse(synced=synced, deactivated=deactivated)
+    synced, deactivated, failed = await roster_auth.sync_all_people()
+    return SyncPeopleResponse(
+        synced=synced, deactivated=deactivated, failedUnits=failed
+    )
 
 
 @router.post("/reminders", response_model=RemindersResponse)

@@ -131,3 +131,38 @@ async def test_document_id_wins_over_stored_unit_id(store):
     )
 
     assert (await units.get_unit("661")).unit_id == "661"
+
+
+@needs_emulator
+@pytest.mark.asyncio
+async def test_list_units_returns_every_registered_unit(store):
+    """Every squadron in units is listed, whatever modules it has on."""
+    _ = store
+    await units.save_unit(UNIT_661)
+    await units.save_unit(Unit(unitId="999", name="999 VGS", modules=[]))
+
+    assert [unit.unit_id for unit in await units.list_units()] == ["661", "999"]
+
+
+@needs_emulator
+@pytest.mark.asyncio
+async def test_list_units_skips_an_unusable_document(store, caplog):
+    """A hand-edited unit that can't be read is left out, not a crash."""
+    await units.save_unit(UNIT_661)
+    store.collection(UNITS_COLLECTION).document("bad").set({"modules": ["winch"]})
+
+    listed = await units.list_units()
+
+    assert [unit.unit_id for unit in listed] == ["661"]
+    assert any(
+        record.levelname == "ERROR" and "bad" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@needs_emulator
+@pytest.mark.asyncio
+async def test_list_units_is_empty_without_registrations(store):
+    """No squadrons registered means none listed."""
+    _ = store
+    assert await units.list_units() == []
