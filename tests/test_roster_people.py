@@ -9,10 +9,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import requests
 
-from app.config import ROSTER_PEOPLE_COLLECTION, STARS_ORG_UNIT_ID
+from app.config import ROSTER_PEOPLE_COLLECTION, STARS_ORG_UNIT_ID, UNITS_COLLECTION
 from app.models.roster import Role
 from app.models.stars import Person, User
-from app.services import roster_auth, stars_client
+from app.services import roster_auth, stars_client, units
 from tests.conftest import ADMIN_EMAIL, JOBS_KEY, deactivate
 
 needs_emulator = pytest.mark.skipif(
@@ -178,7 +178,7 @@ def test_sync_refuses_to_wipe_on_an_empty_stars_answer(client, seed, mocker):
 
     response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
 
-    assert response.json() == {"synced": 0, "deactivated": 0}
+    assert response.json() == {"synced": 0, "deactivated": 0, "failedUnits": []}
     people = seed.collection(ROSTER_PEOPLE_COLLECTION)
     admin = people.document(f"{STARS_ORG_UNIT_ID}:p-1043").get().to_dict()
     assert admin["role"] == Role.ADMIN.value
@@ -199,7 +199,7 @@ def test_a_bad_stars_record_never_costs_anyone_access(client, seed, mocker):
 
     response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
 
-    assert response.json() == {"synced": 1, "deactivated": 0}
+    assert response.json() == {"synced": 1, "deactivated": 0, "failedUnits": []}
     people = seed.collection(ROSTER_PEOPLE_COLLECTION)
     admin = people.document(f"{STARS_ORG_UNIT_ID}:p-1043").get().to_dict()
     assert admin["email"] == ADMIN_EMAIL
@@ -262,7 +262,7 @@ def test_missing_currencies_keep_grades_and_still_sync(client, seed, mocker, ans
 
     response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
 
-    assert response.json() == {"synced": 1, "deactivated": 1}
+    assert response.json() == {"synced": 1, "deactivated": 1, "failedUnits": []}
     record = member.get().to_dict()
     assert record["instructCat"] == "G1"
     assert record["email"] == "p-2210@example.com"
@@ -365,3 +365,75 @@ async def test_another_units_people_are_not_on_the_roster(seed, mocker):
 
     assert await roster_auth.get_person("p-9") is None
     assert "p-9" not in [p.person_id for p in await roster_auth.list_people()]
+
+
+def _register(store, *unit_ids: str) -> None:
+    """Register squadrons in units, each for the winch.
+
+    Args:
+        store: The synchronous Firestore client from ``seed``.
+        *unit_ids: STARS org unit ids to register.
+    """
+    for unit_id in unit_ids:
+        store.collection(UNITS_COLLECTION).document(unit_id).set(
+            {"name": f"{unit_id} VGS", "modules": ["winch"]}
+        )
+
+
+@needs_emulator
+def test_job_syncs_every_registered_unit(client, seed, mocker):
+    """One run copies 661 and 999, and 661's roster records are as before."""
+    _register(seed, STARS_ORG_UNIT_ID, "999")
+    _unit_lists(mocker, {STARS_ORG_UNIT_ID: ["p-1043", "p-2210"], "999": ["p-9"]})
+
+    response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+
+    assert response.status_code == 200
+    assert response.json() == {"synced": 3, "deactivated": 0, "failedUnits": []}
+    people = seed.collection(ROSTER_PEOPLE_COLLECTION)
+    assert people.document("999:p-9").get().to_dict()["squadronId"] == "999"
+    admin = people.document(f"{STARS_ORG_UNIT_ID}:p-1043").get().to_dict()
+    assert admin["role"] == Role.ADMIN.value
+    assert admin["isActive"] is True
+
+
+@needs_emulator
+def test_661_syncs_once_when_also_registered(client, seed, mocker):
+    """661 from the config and from units is one unit, synced once."""
+    _register(seed, STARS_ORG_UNIT_ID)
+    lookup = _unit_lists(mocker, {STARS_ORG_UNIT_ID: ["p-1043", "p-2210"]})
+
+    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+
+    lookup.assert_called_once_with(STARS_ORG_UNIT_ID)
+
+
+@needs_emulator
+def test_one_failing_unit_does_not_stop_the_others(client, seed, mocker, caplog):
+    """999 failing is logged and reported; 661 still syncs."""
+    _register(seed, "999")
+    _unit_lists(mocker, {STARS_ORG_UNIT_ID: ["p-1043"]}, failing={"999"})
+
+    response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+
+    assert response.status_code == 200
+    assert response.json() == {"synced": 1, "deactivated": 1, "failedUnits": ["999"]}
+    assert any(
+        record.levelname == "ERROR" and "999" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@needs_emulator
+def test_unit_listing_failure_still_syncs_661(client, seed, mocker, caplog):
+    """If units can't be read, the roster's own squadron still syncs."""
+    _ = seed
+    mocker.patch.object(units, "list_units", side_effect=RuntimeError("firestore"))
+    lookup = _unit_lists(mocker, {STARS_ORG_UNIT_ID: ["p-1043", "p-2210"]})
+
+    response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+
+    assert response.status_code == 200
+    assert response.json()["failedUnits"] == []
+    lookup.assert_called_once_with(STARS_ORG_UNIT_ID)
+    assert any(record.levelname == "ERROR" for record in caplog.records)

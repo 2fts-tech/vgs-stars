@@ -25,7 +25,7 @@ from app.config import (
     STARS_ORG_UNIT_ID,
 )
 from app.models.roster import RosterCode, RosterPerson, RosterSession
-from app.services import cloud_tasks, database, email_service, stars_client
+from app.services import cloud_tasks, database, email_service, stars_client, units
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +200,37 @@ async def sync_people(unit_id: str = STARS_ORG_UNIT_ID) -> tuple[int, int]:
         len(departed),
     )
     return len(people), len(departed)
+
+
+async def sync_all_people() -> tuple[int, int, list[str]]:
+    """Sync the roster's squadron and every registered unit, each once.
+
+    One unit failing is logged as an error, so the alert fires, and the rest
+    still sync.
+
+    Returns:
+        People synced and newly marked inactive across all units, and the ids of
+        the units that failed.
+    """
+    unit_ids = {STARS_ORG_UNIT_ID}
+    try:
+        unit_ids.update(unit.unit_id for unit in await units.list_units())
+    except Exception:  # pylint: disable=broad-exception-caught
+        # The roster's own squadron must still sync if the registry can't be read.
+        logger.exception("Registered units unreadable, syncing %s only", unit_ids)
+
+    synced, deactivated, failed = 0, 0, []
+    for unit_id in sorted(unit_ids):
+        try:
+            unit_synced, unit_deactivated = await sync_people(unit_id)
+        except Exception:  # pylint: disable=broad-exception-caught
+            # Logged with its traceback; the next unit still syncs.
+            logger.exception("People sync failed for unit %s", unit_id)
+            failed.append(unit_id)
+            continue
+        synced += unit_synced
+        deactivated += unit_deactivated
+    return synced, deactivated, failed
 
 
 async def _take_request_allowance(person_id: str, now: datetime) -> None:
