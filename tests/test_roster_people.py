@@ -12,7 +12,7 @@ import requests
 from app.config import ROSTER_PEOPLE_COLLECTION, STARS_ORG_UNIT_ID
 from app.models.roster import Role
 from app.models.stars import Person, User
-from app.services import stars_client
+from app.services import roster_auth, stars_client
 from tests.conftest import ADMIN_EMAIL, JOBS_KEY, deactivate
 
 needs_emulator = pytest.mark.skipif(
@@ -266,3 +266,102 @@ def test_missing_currencies_keep_grades_and_still_sync(client, seed, mocker, ans
     record = member.get().to_dict()
     assert record["instructCat"] == "G1"
     assert record["email"] == "p-2210@example.com"
+
+
+def _unit_lists(
+    mocker, listings: dict[str, list[str]], failing: set[str] = frozenset()
+):
+    """Have STARS list different people per unit, and fail for some units.
+
+    Args:
+        mocker: The pytest-mock fixture.
+        listings: Person ids STARS lists for each unit id.
+        failing: Unit ids whose STARS call raises.
+
+    Returns:
+        The mock standing in for get_people_for_unit.
+    """
+
+    def _people(unit_id: str):
+        if unit_id in failing:
+            raise stars_client.StarsAPIError(f"unit {unit_id} timed out")
+        # The test config's own unit id isn't numeric, so it stands in as 661.
+        home = int(unit_id) if unit_id.isdigit() else 661
+        records = [
+            Person(**_record(pid, pid, orgUnitId=home, orgUnit=unit_id))
+            for pid in listings.get(unit_id, [])
+        ]
+        return records, set()
+
+    every = [pid for pids in listings.values() for pid in pids]
+    mocker.patch.object(
+        stars_client,
+        "get_users",
+        return_value=[
+            User(
+                id=f"u-{pid}",
+                name=pid,
+                email=f"{pid}@example.com",
+                status="active",
+                baseStatus="active",
+            )
+            for pid in every
+        ],
+    )
+    mocker.patch.object(stars_client, "get_currency_states", return_value={})
+    return mocker.patch.object(stars_client, "get_people_for_unit", side_effect=_people)
+
+
+@needs_emulator
+@pytest.mark.asyncio
+async def test_sync_stores_service_number_and_home_unit(seed, mocker):
+    """Another unit's people are cached under that unit, with STARS identifiers."""
+    record = _record(
+        "p-5", "p-5", serviceNumber="30012345", orgUnitId=999, orgUnit="999 VGS"
+    )
+    lookup = mocker.patch.object(
+        stars_client, "get_people_for_unit", return_value=([Person(**record)], set())
+    )
+    mocker.patch.object(stars_client, "get_users", return_value=[])
+    mocker.patch.object(stars_client, "get_currency_states", return_value={})
+
+    assert await roster_auth.sync_people("999") == (1, 0)
+
+    lookup.assert_called_once_with("999")
+    stored = seed.collection(ROSTER_PEOPLE_COLLECTION).document("999:p-5").get()
+    document = stored.to_dict()
+    assert document["squadronId"] == "999"
+    assert document["serviceNumber"] == "30012345"
+    assert document["orgUnitId"] == "999"
+    assert document["isActive"] is True
+
+
+@needs_emulator
+@pytest.mark.asyncio
+async def test_a_leaver_from_another_unit_leaves_661_alone(seed, mocker):
+    """Leaving unit 999 only marks the 999 record inactive."""
+    people = seed.collection(ROSTER_PEOPLE_COLLECTION)
+    people.document("999:p-2210").set(
+        {"squadronId": "999", "personId": "p-2210", "name": "A Rae"}
+    )
+    _unit_lists(mocker, {"999": ["p-9"]})
+
+    assert await roster_auth.sync_people("999") == (1, 1)
+
+    assert people.document("999:p-2210").get().to_dict()["isActive"] is False
+    home = people.document(f"{STARS_ORG_UNIT_ID}:p-2210").get().to_dict()
+    assert home.get("isActive", True) is True
+    assert "email" in home
+
+
+@needs_emulator
+@pytest.mark.asyncio
+async def test_another_units_people_are_not_on_the_roster(seed, mocker):
+    """The roster still reads only its own squadron."""
+    _ = seed
+    _unit_lists(mocker, {"999": ["p-9"]})
+
+    await roster_auth.sync_people("999")
+
+    assert await roster_auth.get_person("p-9") is None
+    assert "p-9" not in [p.person_id for p in await roster_auth.list_people()]

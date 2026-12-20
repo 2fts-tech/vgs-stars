@@ -46,17 +46,18 @@ def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def person_key(person_id: str) -> str:
-    """Build the document id for a person in the current squadron.
+def person_key(person_id: str, unit_id: str = STARS_ORG_UNIT_ID) -> str:
+    """Build the document id for a person in a squadron.
 
     Args:
         person_id: STARS person identifier.
+        unit_id: STARS org unit id; the roster's own squadron unless given.
 
     Returns:
         Document id of the form ``{squadronId}:{personId}``.
     """
     # Quoting keeps an id like "a/b" one path segment instead of a 500.
-    return f"{STARS_ORG_UNIT_ID}:{quote(person_id, safe='')}"
+    return f"{unit_id}:{quote(person_id, safe='')}"
 
 
 async def get_person(person_id: str) -> RosterPerson | None:
@@ -96,8 +97,11 @@ async def list_people(include_inactive: bool = False) -> list[RosterPerson]:
     return sorted(kept, key=lambda person: person.name)
 
 
-async def sync_people() -> tuple[int, int]:
-    """Copy the squadron from STARS into the people cache, marking leavers inactive.
+async def sync_people(unit_id: str = STARS_ORG_UNIT_ID) -> tuple[int, int]:
+    """Copy a squadron from STARS into the people cache, marking leavers inactive.
+
+    Args:
+        unit_id: STARS org unit id; the roster's own squadron unless given.
 
     Returns:
         How many people were synced, and how many were newly marked inactive.
@@ -106,11 +110,11 @@ async def sync_people() -> tuple[int, int]:
         StarsAPIError: If STARS cannot be read.
     """
     people, unreadable = await asyncio.to_thread(
-        stars_client.get_people_for_unit, STARS_ORG_UNIT_ID
+        stars_client.get_people_for_unit, unit_id
     )
     if not people:
         # An error log, so the alert fires instead of the squadron being wiped.
-        logger.error("STARS returned nobody, people cache left as it was")
+        logger.error("STARS returned nobody for unit %s, cache left as it was", unit_id)
         return 0, 0
 
     users = await asyncio.to_thread(
@@ -120,7 +124,9 @@ async def sync_people() -> tuple[int, int]:
     no_email = [person.id for person in people if person.user_id not in emails]
     if no_email:
         # Their last known address is kept, so one bad answer never wipes it.
-        logger.error("No STARS email for %s, stored address kept", no_email)
+        logger.error(
+            "No STARS email for %s in unit %s, stored address kept", no_email, unit_id
+        )
 
     # Graded pilots have no instructor category, so their currencies give G1 or G2.
     ungraded = [person.id for person in people if not person.instruct_cat]
@@ -153,13 +159,15 @@ async def sync_people() -> tuple[int, int]:
         elif held.issuperset(ROSTER_G1_CURRENCY_IDS):
             grade = "G1"
         record = RosterPerson(
-            squadron_id=STARS_ORG_UNIT_ID,
+            squadron_id=unit_id,
             person_id=person.id,
             name=person.name,
             email=emails.get(person.user_id),
             initials=person.initials,
             rank=person.rank,
             instruct_cat=person.instruct_cat or grade,
+            service_number=person.service_number,
+            org_unit_id=str(person.org_unit_id),
         )
         # role is excluded and merge is on, so a rerun keeps admins still in STARS.
         skip = {"role"} if person.user_id in emails else {"role", "email"}
@@ -167,11 +175,11 @@ async def sync_people() -> tuple[int, int]:
         if not person.instruct_cat and person.id not in (currencies or {}):
             skip.add("instruct_cat")
         document = record.model_dump(by_alias=True, exclude=skip)
-        await col.document(person_key(person.id)).set(document, merge=True)
+        await col.document(person_key(person.id, unit_id)).set(document, merge=True)
 
     # Kept, not deleted, so their answers stay on the grids they filled in.
-    seen = {person_key(pid) for pid in [*(p.id for p in people), *unreadable]}
-    query = col.where(filter=FieldFilter("squadronId", "==", STARS_ORG_UNIT_ID))
+    seen = {person_key(pid, unit_id) for pid in [*(p.id for p in people), *unreadable]}
+    query = col.where(filter=FieldFilter("squadronId", "==", unit_id))
     departed = [
         doc.reference
         async for doc in query.stream()
@@ -181,9 +189,16 @@ async def sync_people() -> tuple[int, int]:
         # Name and role stay for old answers and a return; the address goes.
         await reference.update({"isActive": False, "email": firestore.DELETE_FIELD})
     if departed:
-        logger.warning("Marked inactive: %s", [ref.id for ref in departed])
+        logger.warning(
+            "Marked inactive in unit %s: %s", unit_id, [ref.id for ref in departed]
+        )
 
-    logger.info("Synced %d people, %d newly inactive", len(people), len(departed))
+    logger.info(
+        "Synced %d people in unit %s, %d newly inactive",
+        len(people),
+        unit_id,
+        len(departed),
+    )
     return len(people), len(departed)
 
 

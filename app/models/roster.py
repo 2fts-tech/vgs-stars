@@ -30,6 +30,9 @@ class RosterPerson(BaseModel):
     initials: str | None = None
     rank: str | None = None
     instruct_cat: str | None = None
+    service_number: str | None = None
+    # STARS home unit, which differs from squadron_id for someone on loan.
+    org_unit_id: str | None = None
     role: Role = Role.MEMBER
     # Leavers are kept for their answers; a missing field means active.
     is_active: bool = True
