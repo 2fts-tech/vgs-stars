@@ -113,61 +113,44 @@ def _current(record: QualificationRecord | None, now: datetime) -> dict:
     return states
 
 
-def _require_any_winch_qual(record: QualificationRecord | None, now: datetime):
-    """Rolling currency plus any of C005, E004 or C003."""
-    if not _valid(_current(record, now), "c005", "e004", "c003"):
-        raise refuse(
-            "winch_qual_required",
-            "You need a valid C005, E004 or C003 to do this.",
-        )
+def _require_c005(record: QualificationRecord | None, now: datetime, doing: str):
+    """Rolling currency plus C005, which every winch action needs."""
+    states = _current(record, now)
+    if not _valid(states, "c005"):
+        raise refuse("c005_required", f"You need a valid C005 to {doing}.")
+    return states
 
 
 def check_daily_inspection(record: QualificationRecord | None, now: datetime):
-    """A daily inspection needs rolling currency and C005."""
-    if not _valid(_current(record, now), "c005"):
-        raise refuse(
-            "c005_required", "You need a valid C005 to do the daily inspection."
-        )
+    """Doing the daily inspection."""
+    _require_c005(record, now, "do the daily inspection")
 
 
 def check_sign_on(
     record: QualificationRecord | None, now: datetime, *, with_trainee: bool
 ):
-    """Signing on alone needs C005; signing on with a trainee needs E004 or C003."""
-    states = _current(record, now)
-    instructor = _valid(states, "e004", "c003")
-    if with_trainee and not instructor:
-        if _valid(states, "c005"):
-            raise refuse(
-                "trainee_not_allowed",
-                "You need a valid E004 or C003 to sign on with a trainee.",
-            )
+    """Signing on needs C005; a trainee also needs E004 or C003 to teach them."""
+    states = _require_c005(record, now, "sign on")
+    if with_trainee and not _valid(states, "e004", "c003"):
         raise refuse(
-            "instructor_qual_required",
+            "trainee_not_allowed",
             "You need a valid E004 or C003 to sign on with a trainee.",
         )
-    if not with_trainee and not _valid(states, "c005"):
-        if instructor:
-            raise refuse(
-                "trainee_required",
-                "Without a valid C005 you can only sign on with a trainee.",
-            )
-        raise refuse("c005_required", "You need a valid C005 to sign on.")
 
 
 def check_launch(record: QualificationRecord | None, now: datetime):
     """Recording a launch, burn or correction."""
-    _require_any_winch_qual(record, now)
+    _require_c005(record, now, "record launches")
 
 
 def check_cable_check(record: QualificationRecord | None, now: datetime):
     """Signing the cable check."""
-    _require_any_winch_qual(record, now)
+    _require_c005(record, now, "sign the cable check")
 
 
 def check_finish(record: QualificationRecord | None, now: datetime):
     """Finishing the day."""
-    _require_any_winch_qual(record, now)
+    _require_c005(record, now, "finish the day")
 
 
 def check_repair(  # pylint: disable=too-many-arguments,too-many-positional-arguments

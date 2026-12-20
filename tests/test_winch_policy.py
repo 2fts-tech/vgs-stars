@@ -173,108 +173,108 @@ def sign_on_with_trainee(rec, now):
     return policy.check_sign_on(rec, now, with_trainee=True)
 
 
-# (action, qualification that lets you do it, code when you have none of the three)
+# (action, quals held green alongside, the qualification under test, code when
+# that one isn't valid). C005 is needed for everything; E004 or C003 on top of it
+# lets you sign on with a trainee.
 ROWS = [
-    (policy.check_daily_inspection, "c005", "c005_required"),
-    (sign_on_alone, "c005", "c005_required"),
-    (sign_on_with_trainee, "e004", "instructor_qual_required"),
-    (sign_on_with_trainee, "c003", "instructor_qual_required"),
-    (policy.check_launch, "c005", "winch_qual_required"),
-    (policy.check_launch, "e004", "winch_qual_required"),
-    (policy.check_launch, "c003", "winch_qual_required"),
-    (policy.check_cable_check, "c005", "winch_qual_required"),
-    (policy.check_cable_check, "e004", "winch_qual_required"),
-    (policy.check_cable_check, "c003", "winch_qual_required"),
-    (policy.check_finish, "c005", "winch_qual_required"),
-    (policy.check_finish, "e004", "winch_qual_required"),
-    (policy.check_finish, "c003", "winch_qual_required"),
+    (policy.check_daily_inspection, (), "c005", "c005_required"),
+    (sign_on_alone, (), "c005", "c005_required"),
+    (sign_on_with_trainee, ("e004",), "c005", "c005_required"),
+    (sign_on_with_trainee, ("c003",), "c005", "c005_required"),
+    (sign_on_with_trainee, ("c005",), "e004", "trainee_not_allowed"),
+    (sign_on_with_trainee, ("c005",), "c003", "trainee_not_allowed"),
+    (policy.check_launch, (), "c005", "c005_required"),
+    (policy.check_cable_check, (), "c005", "c005_required"),
+    (policy.check_finish, (), "c005", "c005_required"),
 ]
-ROW_IDS = [f"{check.__name__}-{qual}" for check, qual, _ in ROWS]
+ROW_IDS = [f"{check.__name__}-{qual}" for check, _, qual, _ in ROWS]
+
+
+def held(also, qual, value, **extra):
+    """A fresh cache with `also` green and `qual` set to `value`."""
+    return record(**{name: status("green") for name in also}, **{qual: value}, **extra)
 
 
 class TestActionRows:
     """Every row of design §7.4, with each qualification state."""
 
-    @pytest.mark.parametrize("check, qual, _code", ROWS, ids=ROW_IDS)
+    @pytest.mark.parametrize("check, also, qual, _code", ROWS, ids=ROW_IDS)
     @pytest.mark.parametrize("state", VALID)
-    def test_allowed_with_valid_qualification(self, check, qual, _code, state):
-        """Allowed with valid qualification."""
-        assert check(record(**{qual: VALID[state]}), NOW) is None
+    def test_allowed_with_valid_qualification(self, check, also, qual, _code, state):
+        """The action is allowed when the qualification is green or amber."""
+        assert check(held(also, qual, VALID[state]), NOW) is None
 
-    @pytest.mark.parametrize("check, qual, code", ROWS, ids=ROW_IDS)
+    @pytest.mark.parametrize("row", ROWS, ids=ROW_IDS)
     @pytest.mark.parametrize("state", INVALID)
-    def test_refused_with_invalid_qualification(self, check, qual, code, state):
-        """Refused with invalid qualification."""
+    def test_refused_with_invalid_qualification(self, row, state):
+        """Red, grey, nil or expired is refused with the row's code."""
+        check, also, qual, code = row
         with pytest.raises(HTTPException) as excinfo:
-            check(record(**{qual: INVALID[state]}), NOW)
+            check(held(also, qual, INVALID[state]), NOW)
         assert_refused(excinfo, code)
 
-    @pytest.mark.parametrize("check, qual, _code", ROWS, ids=ROW_IDS)
+    @pytest.mark.parametrize("check, also, qual, _code", ROWS, ids=ROW_IDS)
     @pytest.mark.parametrize("state", INVALID)
-    def test_refused_without_rolling_currency(self, check, qual, _code, state):
-        """Refused without rolling currency."""
-        rec = record(**{qual: status("green"), "rolling": INVALID[state]})
+    def test_refused_without_rolling_currency(self, check, also, qual, _code, state):
+        """Every action but repair needs valid rolling currency."""
+        rec = held(also, qual, status("green"), rolling=INVALID[state])
         with pytest.raises(HTTPException) as excinfo:
             check(rec, NOW)
         assert_refused(excinfo, "rolling_currency_invalid")
 
-    @pytest.mark.parametrize("check, qual, _code", ROWS, ids=ROW_IDS)
+    @pytest.mark.parametrize("row", ROWS, ids=ROW_IDS)
     @pytest.mark.parametrize("state", VALID)
-    def test_allowed_with_amber_rolling_currency(self, check, qual, _code, state):
-        """Allowed with amber rolling currency."""
-        rec = record(**{qual: status("green"), "rolling": VALID[state]})
+    def test_allowed_with_amber_rolling_currency(self, row, state):
+        """Green or amber rolling currency is fine."""
+        check, also, qual, _ = row
+        rec = held(also, qual, status("green"), rolling=VALID[state])
         assert check(rec, NOW) is None
 
-    @pytest.mark.parametrize("check, _qual, _code", ROWS, ids=ROW_IDS)
-    def test_refused_with_no_cache(self, check, _qual, _code):
-        """Refused with no cache."""
+    @pytest.mark.parametrize("check, _also, _qual, _code", ROWS, ids=ROW_IDS)
+    def test_refused_with_no_cache(self, check, _also, _qual, _code):
+        """No cache at all is refused."""
         with pytest.raises(HTTPException) as excinfo:
             check(None, NOW)
         assert_refused(excinfo, "qualifications_unavailable")
 
-    @pytest.mark.parametrize("check, qual, _code", ROWS, ids=ROW_IDS)
-    def test_refused_with_stale_cache(self, check, qual, _code):
-        """Refused with stale cache."""
-        rec = QualificationRecord(
-            checked_at=NOW - timedelta(days=8),
-            rolling=status("green"),
-            **{qual: status("green")},
-        )
+    @pytest.mark.parametrize("check, also, qual, _code", ROWS, ids=ROW_IDS)
+    def test_refused_with_stale_cache(self, check, also, qual, _code):
+        """A cache over 7 days old counts as no cache."""
+        rec = held(also, qual, status("green"))
+        rec.checked_at = NOW - timedelta(days=8)
         with pytest.raises(HTTPException) as excinfo:
             check(rec, NOW)
         assert_refused(excinfo, "qualifications_unavailable")
 
 
-class TestSignOnTrainee:
-    """Who needs a trainee and who may not have one (branch 87)."""
+INSTRUCTOR_ONLY = record(e004=status("green"), c003=status("green"))
 
-    @pytest.mark.parametrize("qual", ["e004", "c003"])
-    def test_instructor_without_c005_must_have_trainee(self, qual):
-        """Instructor without C005 must have trainee."""
-        with pytest.raises(HTTPException) as excinfo:
-            sign_on_alone(record(**{qual: status("green")}), NOW)
-        assert_refused(excinfo, "trainee_required")
 
-    @pytest.mark.parametrize("state", INVALID)
-    def test_c005_only_may_not_have_trainee(self, state):
-        """C005 only may not have trainee."""
-        rec = record(c005=status("green"), e004=INVALID[state], c003=INVALID[state])
+class TestInstructorQuals:
+    """E004 or C003 lets a C005 holder teach a trainee; alone it allows nothing."""
+
+    @pytest.mark.parametrize(
+        "check",
+        [
+            policy.check_daily_inspection,
+            sign_on_alone,
+            sign_on_with_trainee,
+            policy.check_launch,
+            policy.check_cable_check,
+            policy.check_finish,
+        ],
+    )
+    def test_instructor_quals_alone_are_refused(self, check):
+        """E004 and C003 without C005 can't do anything."""
         with pytest.raises(HTTPException) as excinfo:
-            sign_on_with_trainee(rec, NOW)
-        assert_refused(excinfo, "trainee_not_allowed")
+            check(INSTRUCTOR_ONLY, NOW)
+        assert_refused(excinfo, "c005_required")
 
     def test_c005_and_e004_may_sign_on_either_way(self):
-        """C005 and E004 may sign on either way."""
+        """C005 and E004 may sign on alone or with a trainee."""
         rec = record(c005=status("green"), e004=status("amber"))
         assert sign_on_alone(rec, NOW) is None
         assert sign_on_with_trainee(rec, NOW) is None
-
-    def test_expired_c005_with_e004_needs_trainee(self):
-        """Expired C005 with E004 needs trainee."""
-        rec = record(c005=INVALID["expired"], e004=status("green"))
-        with pytest.raises(HTTPException) as excinfo:
-            sign_on_alone(rec, NOW)
-        assert_refused(excinfo, "trainee_required")
 
 
 def repair(worker=None, supervisor=None, worker_id="w1", supervisor_id="s1"):
@@ -354,14 +354,9 @@ class TestAllowedActions:
             A.REPAIR,
         }
 
-    def test_e004_only(self):
-        """E004 only."""
-        assert policy.allowed_actions(record(e004=status("amber")), NOW) == {
-            A.SIGN_ON_WITH_TRAINEE,
-            A.LAUNCH,
-            A.CABLE_CHECK,
-            A.FINISH,
-        }
+    def test_instructor_only_allows_nothing(self):
+        """E004 and C003 without C005 allow nothing."""
+        assert policy.allowed_actions(INSTRUCTOR_ONLY, NOW) == set()
 
     def test_everything(self):
         """Everything."""
