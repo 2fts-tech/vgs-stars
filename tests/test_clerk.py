@@ -345,3 +345,113 @@ async def test_leaver_with_no_match_is_refused(store):
     refused = await _refusal(clerk_token())
 
     assert refused.detail["code"] == "identity_unlinked"
+
+
+# -- Admins linking by hand ----------------------------------------------------
+
+
+def _link_by_hand(client, token: str | None, unit_id: str = "661", **body):
+    """POST a hand link as EAGLE would."""
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    return client.post(
+        f"/units/{unit_id}/links",
+        json={"clerkSub": "user_new", "personId": "p-2", **body},
+        headers=headers,
+    )
+
+
+@pytest.fixture
+def admin_token(store):
+    """A Clerk token for an admin of 661, with a member p-2 to link."""
+    add_person(store, "661", "p-1", email="jdoe@example.com", role="admin")
+    add_person(store, "661", "p-2", email="nomatch@example.com")
+    return clerk_token()
+
+
+@needs_emulator
+@pytest.mark.usefixtures("jwks")
+def test_admin_links_own_person(client, store, admin_token):
+    """An admin links a Clerk account to someone in their unit, and it sticks."""
+    response = _link_by_hand(client, admin_token)
+
+    assert response.status_code == 201
+    assert response.json() == {
+        "clerkSub": "user_new",
+        "personId": "p-2",
+        "unitId": "661",
+    }
+    link = link_doc(store, "user_new")
+    assert link["personId"] == "p-2"
+    assert link["linkedBy"] == "p-1"
+
+    # Their sign-in now resolves (as a member, so refused here) though no email matches
+    me = client.post(
+        "/units/661/links",
+        json={"clerkSub": "x", "personId": "p-1"},
+        headers={
+            "Authorization": f"Bearer {clerk_token(sub='user_new', email='a@b.c')}"
+        },
+    )
+    assert me.json()["detail"]["code"] == "not_unit_admin"
+
+
+@needs_emulator
+@pytest.mark.usefixtures("jwks")
+def test_admin_can_replace_a_link(client, store, admin_token):
+    """A wrong link is put right by linking again."""
+    _link_by_hand(client, admin_token)
+    add_person(store, "661", "p-3")
+
+    response = _link_by_hand(client, admin_token, personId="p-3")
+
+    assert response.status_code == 201
+    assert link_doc(store, "user_new")["personId"] == "p-3"
+
+
+@needs_emulator
+@pytest.mark.usefixtures("jwks")
+def test_member_cannot_link(client, store):
+    """Someone without the admin role is refused."""
+    add_person(store, "661", "p-1", email="jdoe@example.com")
+    add_person(store, "661", "p-2")
+
+    response = _link_by_hand(client, clerk_token())
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "not_unit_admin"
+    assert link_doc(store, "user_new") is None
+
+
+@needs_emulator
+@pytest.mark.usefixtures("jwks")
+def test_admin_cannot_link_in_another_unit(client, store, admin_token):
+    """An admin of 661 can't act on 662, even for a real 662 person."""
+    add_person(store, "662", "p-9")
+
+    response = _link_by_hand(client, admin_token, unit_id="662", personId="p-9")
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "not_unit_admin"
+    assert link_doc(store, "user_new") is None
+
+
+@needs_emulator
+@pytest.mark.usefixtures("jwks")
+@pytest.mark.parametrize("person_id", ["p-9", "p-left"])
+def test_admin_cannot_link_someone_not_in_unit(client, store, admin_token, person_id):
+    """A person from another unit, or one who has left, can't be linked."""
+    add_person(store, "662", "p-9")
+    add_person(store, "661", "p-left", isActive=False)
+
+    response = _link_by_hand(client, admin_token, personId=person_id)
+
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "person_not_found"
+    assert link_doc(store, "user_new") is None
+
+
+@needs_emulator
+@pytest.mark.usefixtures("jwks", "store")
+def test_linking_needs_a_clerk_token(client):
+    """No token, no link."""
+    assert _link_by_hand(client, None).status_code == 401
