@@ -48,6 +48,15 @@ CLOUD_TASKS_DISPATCH_DELAY_SECONDS = int(
 )
 EXPIRY_OPT_OUTS_COLLECTION = "expiry_opt_outs"
 
+# -- Clerk (EAGLE sign-in) ----------------------------------------------------
+# Who may issue EAGLE tokens, e.g. https://clerk.2fts.tech, and the keys they sign with
+CLERK_ISSUER = os.environ["CLERK_ISSUER"]
+# Set by the Clerk JWT template, so a token made for another app is turned away
+CLERK_AUDIENCE = os.environ["CLERK_AUDIENCE"]
+CLERK_JWKS_URL = os.environ["CLERK_JWKS_URL"]
+# Which STARS person each Clerk account is, keyed clerk:{sub}
+IDENTITY_LINKS_COLLECTION = "identity_links"
+
 # -- Units ---------------------------------------------------------------------
 # Squadrons registered for modules such as the winch, keyed by STARS org unit id.
 UNITS_COLLECTION = "units"
