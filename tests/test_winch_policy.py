@@ -173,21 +173,41 @@ def sign_on_with_trainee(rec, now):
     return policy.check_sign_on(rec, now, with_trainee=True)
 
 
+def launch_for_trainee(rec, now):
+    """Record a launch under the trainee; `rec` is the sign-on instructor's."""
+    return policy.check_launch(rec, now, for_trainee=True)
+
+
+def cable_check_for_trainee(rec, now):
+    """Today's trainee signs the cable check; `rec` is their instructor's."""
+    return policy.check_cable_check(rec, now, for_trainee=True)
+
+
+def finish_for_trainee(rec, now):
+    """Today's trainee finishes the day; `rec` is their instructor's."""
+    return policy.check_finish(rec, now, for_trainee=True)
+
+
 # (action, quals held green alongside, the qualification under test, code when
-# that one isn't valid). C005 is needed for everything; E004 or C003 on top of it
-# lets you sign on with a trainee.
+# that one isn't valid). Doing anything yourself needs C005. An instructor (E004
+# or C003) may sign on with a trainee, and then only the trainee acts.
 ROWS = [
     (policy.check_daily_inspection, (), "c005", "c005_required"),
     (sign_on_alone, (), "c005", "c005_required"),
-    (sign_on_with_trainee, ("e004",), "c005", "c005_required"),
-    (sign_on_with_trainee, ("c003",), "c005", "c005_required"),
+    (sign_on_with_trainee, (), "e004", "instructor_qual_required"),
+    (sign_on_with_trainee, (), "c003", "instructor_qual_required"),
     (sign_on_with_trainee, ("c005",), "e004", "trainee_not_allowed"),
-    (sign_on_with_trainee, ("c005",), "c003", "trainee_not_allowed"),
     (policy.check_launch, (), "c005", "c005_required"),
+    (launch_for_trainee, (), "e004", "instructor_qual_required"),
+    (launch_for_trainee, (), "c003", "instructor_qual_required"),
     (policy.check_cable_check, (), "c005", "c005_required"),
+    (cable_check_for_trainee, (), "e004", "instructor_qual_required"),
+    (cable_check_for_trainee, (), "c003", "instructor_qual_required"),
     (policy.check_finish, (), "c005", "c005_required"),
+    (finish_for_trainee, (), "e004", "instructor_qual_required"),
+    (finish_for_trainee, (), "c003", "instructor_qual_required"),
 ]
-ROW_IDS = [f"{check.__name__}-{qual}" for check, _, qual, _ in ROWS]
+ROW_IDS = [f"{check.__name__}-{qual}-{len(also)}" for check, also, qual, _ in ROWS]
 
 
 def held(also, qual, value, **extra):
@@ -251,24 +271,41 @@ INSTRUCTOR_ONLY = record(e004=status("green"), c003=status("green"))
 
 
 class TestInstructorQuals:
-    """E004 or C003 lets a C005 holder teach a trainee; alone it allows nothing."""
+    """An instructor without C005 can only sign on so their trainee can act."""
 
     @pytest.mark.parametrize(
         "check",
         [
             policy.check_daily_inspection,
-            sign_on_alone,
-            sign_on_with_trainee,
             policy.check_launch,
             policy.check_cable_check,
             policy.check_finish,
         ],
     )
-    def test_instructor_quals_alone_are_refused(self, check):
-        """E004 and C003 without C005 can't do anything."""
+    def test_instructor_without_c005_cannot_act_themselves(self, check):
+        """E004 and C003 without C005 can't do anything in person."""
         with pytest.raises(HTTPException) as excinfo:
             check(INSTRUCTOR_ONLY, NOW)
         assert_refused(excinfo, "c005_required")
+
+    def test_instructor_without_c005_must_have_trainee(self):
+        """Signing on alone needs C005; an instructor without it needs a trainee."""
+        with pytest.raises(HTTPException) as excinfo:
+            sign_on_alone(INSTRUCTOR_ONLY, NOW)
+        assert_refused(excinfo, "trainee_required")
+
+    @pytest.mark.parametrize(
+        "check",
+        [
+            sign_on_with_trainee,
+            launch_for_trainee,
+            cable_check_for_trainee,
+            finish_for_trainee,
+        ],
+    )
+    def test_instructor_without_c005_lets_trainee_act(self, check):
+        """With a trainee, the instructor's E004 or C003 is what counts."""
+        assert check(INSTRUCTOR_ONLY, NOW) is None
 
     def test_c005_and_e004_may_sign_on_either_way(self):
         """C005 and E004 may sign on alone or with a trainee."""
@@ -374,9 +411,9 @@ class TestAllowedActions:
             A.REPAIR,
         }
 
-    def test_instructor_only_allows_nothing(self):
-        """E004 and C003 without C005 allow nothing."""
-        assert policy.allowed_actions(INSTRUCTOR_ONLY, NOW) == set()
+    def test_instructor_only_may_only_sign_on_with_trainee(self):
+        """E004 and C003 without C005 only let you sign on with a trainee."""
+        assert policy.allowed_actions(INSTRUCTOR_ONLY, NOW) == {A.SIGN_ON_WITH_TRAINEE}
 
     def test_everything(self):
         """Everything."""

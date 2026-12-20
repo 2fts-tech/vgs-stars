@@ -114,43 +114,100 @@ def _current(record: QualificationRecord | None, now: datetime) -> dict:
 
 
 def _require_c005(record: QualificationRecord | None, now: datetime, doing: str):
-    """Rolling currency plus C005, which every winch action needs."""
+    """Rolling currency plus C005, which doing anything yourself needs."""
     states = _current(record, now)
     if not _valid(states, "c005"):
-        raise refuse("c005_required", f"You need a valid C005 to {doing}.")
+        message = f"You need a valid C005 to {doing}."
+        if _valid(states, "e004", "c003"):
+            message += " With E004 or C003 only, your trainee does it."
+        raise refuse("c005_required", message)
     return states
 
 
+def _require_instructor(record: QualificationRecord | None, now: datetime):
+    """Rolling currency plus E004 or C003, to supervise a trainee."""
+    states = _current(record, now)
+    if not _valid(states, "e004", "c003"):
+        raise refuse(
+            "instructor_qual_required",
+            "You need a valid E004 or C003 to have a trainee.",
+        )
+    return states
+
+
+def _act(
+    record: QualificationRecord | None, now: datetime, doing: str, for_trainee: bool
+):
+    """An action done in person (C005), or by today's trainee (instructor)."""
+    if for_trainee:
+        _require_instructor(record, now)
+    else:
+        _require_c005(record, now, doing)
+
+
 def check_daily_inspection(record: QualificationRecord | None, now: datetime):
-    """Doing the daily inspection."""
+    """Doing the daily inspection, in person only (trainee DIs aren't decided)."""
     _require_c005(record, now, "do the daily inspection")
 
 
 def check_sign_on(
     record: QualificationRecord | None, now: datetime, *, with_trainee: bool
 ):
-    """Signing on needs C005; a trainee also needs E004 or C003 to teach them."""
-    states = _require_c005(record, now, "sign on")
-    if with_trainee and not _valid(states, "e004", "c003"):
+    """Signing on: alone needs C005; with a trainee needs E004 or C003.
+
+    An instructor without C005 may sign on with a trainee, but then only the
+    trainee acts. A C005 holder without E004 or C003 may not take a trainee.
+    """
+    states = _current(record, now)
+    instructor = _valid(states, "e004", "c003")
+    if with_trainee and not instructor:
+        if _valid(states, "c005"):
+            raise refuse(
+                "trainee_not_allowed",
+                "You need a valid E004 or C003 to sign on with a trainee.",
+            )
         raise refuse(
-            "trainee_not_allowed",
+            "instructor_qual_required",
             "You need a valid E004 or C003 to sign on with a trainee.",
         )
+    if not with_trainee and not _valid(states, "c005"):
+        if instructor:
+            raise refuse(
+                "trainee_required",
+                "Without a valid C005 you can only sign on with a trainee.",
+            )
+        raise refuse("c005_required", "You need a valid C005 to sign on.")
 
 
-def check_launch(record: QualificationRecord | None, now: datetime):
-    """Recording a launch, burn or correction."""
-    _require_c005(record, now, "record launches")
+def check_launch(
+    record: QualificationRecord | None, now: datetime, *, for_trainee: bool = False
+):
+    """Recording a launch, burn or correction.
+
+    `record` is the sign-on holder's. Under their own number they need C005;
+    under their trainee's number they need E004 or C003.
+    """
+    _act(record, now, "launch", for_trainee)
 
 
-def check_cable_check(record: QualificationRecord | None, now: datetime):
-    """Signing the cable check."""
-    _require_c005(record, now, "sign the cable check")
+def check_cable_check(
+    record: QualificationRecord | None, now: datetime, *, for_trainee: bool = False
+):
+    """Signing the cable check, in person or by today's trainee.
+
+    With `for_trainee`, `record` is the trainee's sign-on instructor's.
+    """
+    _act(record, now, "sign the cable check", for_trainee)
 
 
-def check_finish(record: QualificationRecord | None, now: datetime):
-    """Finishing the day."""
-    _require_c005(record, now, "finish the day")
+def check_finish(
+    record: QualificationRecord | None, now: datetime, *, for_trainee: bool = False
+):
+    """Finishing the day, in person or by today's trainee.
+
+    With `for_trainee`, `record` is the trainee's sign-on instructor's.
+    """
+    _act(record, now, "finish the day", for_trainee)
 
 
 def check_repair(  # pylint: disable=too-many-arguments,too-many-positional-arguments
