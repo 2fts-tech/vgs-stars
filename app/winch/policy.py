@@ -4,15 +4,17 @@ Pure functions: no Firestore and no HTTP. Each refusal is a 403 whose detail
 carries a readable message and a stable code that EAGLE can branch on.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from enum import Enum
 from functools import partial
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
 
 from app.models.winch import QualificationRecord, QualificationStatus
 
 AMBER_WINDOW = timedelta(days=30)
+SQUADRON_TZ = ZoneInfo("Europe/London")
 MAX_CACHE_AGE = timedelta(days=7)
 VALID_STATES = frozenset({"green", "amber"})
 QUALIFICATIONS = ("c005", "e004", "c003", "rolling")
@@ -33,15 +35,24 @@ def _as_utc(moment: datetime) -> datetime:
     return moment
 
 
+def _london_date(moment: datetime) -> date:
+    """The squadron's calendar date at `moment` (naive counts as UTC)."""
+    return _as_utc(moment).astimezone(SQUADRON_TZ).date()
+
+
 def effective_state(qual: QualificationStatus, now: datetime) -> str | None:
-    """The cached state, re-checked against its expiry at `now`."""
+    """The cached state, re-checked against its expiry at `now`.
+
+    STARS expiries are calendar dates, valid through their last day, as the
+    roster reminders treat them. Days are Europe/London dates.
+    """
     if qual.state is None:
         return None
     state = qual.state.lower()
     if state not in VALID_STATES or qual.expiry is None:
         return state
-    remaining = _as_utc(qual.expiry) - _as_utc(now)
-    if remaining <= timedelta(0):
+    remaining = _london_date(qual.expiry) - _london_date(now)
+    if remaining < timedelta(0):
         return "red"
     if remaining <= AMBER_WINDOW:
         return "amber"

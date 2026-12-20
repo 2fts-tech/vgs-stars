@@ -49,12 +49,26 @@ class TestEffectiveState:
     @pytest.mark.parametrize("state", ["green", "amber"])
     def test_valid_state_past_expiry_is_red(self, state):
         """Valid state past expiry is red."""
-        expired = status(state, NOW - timedelta(seconds=1))
+        expired = status(state, NOW - timedelta(days=1))
         assert policy.effective_state(expired, NOW) == "red"
 
-    def test_expiry_equal_to_now_is_red(self):
-        """Expiry equal to now is red."""
-        assert policy.effective_state(status("green", NOW), NOW) == "red"
+    def test_expires_today_is_still_valid(self):
+        """STARS expiries are dates, valid through their last day (as roster does)."""
+        today = status("green", datetime(2026, 12, 20))
+        assert policy.effective_state(today, NOW) == "amber"
+
+    def test_expiry_timestamp_later_today_is_still_valid(self):
+        """STARS stamps expiries 01:00; that day is still valid all day."""
+        stamped = status("green", datetime(2026, 12, 20, 1, 0, tzinfo=UTC))
+        assert policy.effective_state(stamped, NOW) == "amber"
+
+    def test_expired_yesterday_in_london_is_red(self):
+        """A summer expiry stored as 23:00 UTC is the next London day."""
+        summer_now = datetime(2026, 6, 20, 12, 0, tzinfo=UTC)
+        stored = status("green", datetime(2026, 6, 19, 23, 0, tzinfo=UTC))
+        assert policy.effective_state(stored, summer_now) == "amber"
+        gone = status("green", datetime(2026, 6, 19, 22, 0, tzinfo=UTC))
+        assert policy.effective_state(gone, summer_now) == "red"
 
     def test_state_is_case_insensitive(self):
         """State is case insensitive."""
