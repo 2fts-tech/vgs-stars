@@ -20,8 +20,9 @@ from app.config import (
     SCOPE_ROSTER_JOBS,
     SCOPE_STARS,
 )
+from app.models.identity import Principal
 from app.models.roster import Role
-from app.services import api_keys, roster_auth
+from app.services import api_keys, identity, roster_auth
 
 logger = logging.getLogger(__name__)
 
@@ -318,3 +319,37 @@ async def verify_clerk_token(
         # Only the kind of failure, never the token itself
         logger.warning("Clerk token refused: %s", type(exc).__name__)
         raise invalid from exc
+
+
+async def require_principal(claims: dict = Depends(verify_clerk_token)) -> Principal:
+    """Resolve a Clerk caller to the STARS person they are.
+
+    Args:
+        claims: The verified token's claims.
+
+    Returns:
+        The caller, as their person record stands now.
+
+    Raises:
+        HTTPException: 403 ``identity_unlinked`` if the account isn't linked and
+            can't be matched to exactly one person, or 503 if Firestore is down.
+    """
+    try:
+        principal = await identity.resolve(claims)
+    except Exception as exc:  # pragma: no cover - defensive logging
+        logger.error("Identity lookup failed: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"detail": "Authentication unavailable", "code": "auth_unavailable"},
+        ) from exc
+
+    if principal is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "detail": "This account isn't linked to a STARS person. "
+                "Ask your unit admin to link it.",
+                "code": "identity_unlinked",
+            },
+        )
+    return principal

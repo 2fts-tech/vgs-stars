@@ -5,6 +5,7 @@
 
 import io
 import json
+import os
 import time
 import urllib.error
 
@@ -13,9 +14,17 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
+from google.cloud import firestore
 
 from app import security
-from app.config import CLERK_AUDIENCE, CLERK_ISSUER
+from app.config import (
+    CLERK_AUDIENCE,
+    CLERK_ISSUER,
+    IDENTITY_LINKS_COLLECTION,
+    ROSTER_PEOPLE_COLLECTION,
+)
+from app.models.identity import Principal
+from tests.conftest import _wipe  # pylint: disable=protected-access
 
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -146,3 +155,193 @@ async def test_unreachable_keys_is_503(jwks):
         await _verify(clerk_token())
 
     assert refused.value.status_code == 503
+
+
+# -- Linking to STARS people -------------------------------------------------
+
+needs_emulator = pytest.mark.skipif(
+    "FIRESTORE_EMULATOR_HOST" not in os.environ,
+    reason="needs the Firestore emulator: gcloud emulators firestore start",
+)
+
+
+@pytest.fixture
+def store():
+    """Reset the emulator and hand back a synchronous client."""
+    _wipe()
+    return firestore.Client()
+
+
+def add_person(store, unit_id: str, person_id: str, **fields) -> None:
+    """Seed a synced person, active and a member unless told otherwise."""
+    store.collection(ROSTER_PEOPLE_COLLECTION).document(f"{unit_id}:{person_id}").set(
+        {
+            "squadronId": unit_id,
+            "personId": person_id,
+            "name": f"Person {person_id}",
+            "email": f"{person_id}@example.com",
+            "role": "member",
+            **fields,
+        }
+    )
+
+
+def link_doc(store, sub: str = "user_abc") -> dict | None:
+    """Read a stored link, if there is one."""
+    return (
+        store.collection(IDENTITY_LINKS_COLLECTION)
+        .document(f"clerk:{sub}")
+        .get()
+        .to_dict()
+    )
+
+
+async def _principal(token: str):
+    """Resolve a token all the way to a Principal, as a winch route would."""
+    return await security.require_principal(await _verify(token))
+
+
+async def _refusal(token: str) -> HTTPException:
+    """The HTTPException a token is refused with."""
+    with pytest.raises(HTTPException) as refused:
+        await _principal(token)
+    return refused.value
+
+
+@needs_emulator
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("jwks")
+async def test_first_sign_in_links_by_email(store):
+    """A verified email matching one person links the account to them."""
+    add_person(
+        store, "661", "p-1", email="JDoe@Example.com ", name="J Doe", role="admin"
+    )
+    add_person(store, "661", "p-2")
+
+    principal = await _principal(clerk_token(email="jdoe@example.COM"))
+
+    assert principal == Principal(
+        person_id="p-1", name="J Doe", home_unit_id="661", is_admin=True
+    )
+    link = link_doc(store)
+    assert link["personId"] == "p-1"
+    assert link["unitId"] == "661"
+    assert link["linkedBy"] == "email"
+    assert link["linkedAt"] is not None
+
+
+@needs_emulator
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("jwks")
+async def test_later_sign_in_uses_the_link(store):
+    """Once linked, the email no longer matters: the saved link decides."""
+    add_person(store, "661", "p-1", email="jdoe@example.com")
+    await _principal(clerk_token())
+
+    principal = await _principal(
+        clerk_token(email="someone-else@example.com", email_verified=False)
+    )
+
+    assert principal.person_id == "p-1"
+
+
+@needs_emulator
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("jwks")
+async def test_principal_reflects_the_person_now(store):
+    """A demotion or rename bites at once, since the person is read every time."""
+    add_person(store, "661", "p-1", email="jdoe@example.com", role="admin")
+    await _principal(clerk_token())
+    add_person(store, "661", "p-1", email="jdoe@example.com", name="J Smith")
+
+    principal = await _principal(clerk_token())
+
+    assert principal.name == "J Smith"
+    assert not principal.is_admin
+
+
+@needs_emulator
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("jwks")
+@pytest.mark.parametrize(
+    "people, claims",
+    [
+        pytest.param([("661", "p-1", {"email": "x@example.com"})], {}, id="no-match"),
+        pytest.param(
+            [("661", "p-1", {"email": "jdoe@example.com"})],
+            {"email_verified": False},
+            id="unverified",
+        ),
+        pytest.param(
+            [("661", "p-1", {"email": "jdoe@example.com"})],
+            {"email_verified": "true"},
+            id="verified-not-boolean",
+        ),
+        pytest.param(
+            [("661", "p-1", {"email": "jdoe@example.com"})],
+            {"email": None},
+            id="no-email",
+        ),
+        pytest.param(
+            [
+                ("661", "p-1", {"email": "jdoe@example.com"}),
+                ("662", "p-2", {"email": "JDOE@example.com"}),
+            ],
+            {},
+            id="two-people",
+        ),
+        pytest.param(
+            [
+                ("661", "p-1", {"email": "jdoe@example.com"}),
+                ("662", "p-1", {"email": "jdoe@example.com"}),
+            ],
+            {},
+            id="same-person-two-units",
+        ),
+        pytest.param(
+            [("661", "p-1", {"email": "jdoe@example.com", "isActive": False})],
+            {},
+            id="inactive",
+        ),
+    ],
+)
+async def test_unlinkable_account_is_refused(store, people, claims):
+    """No match, several, or an unverified email gives identity_unlinked."""
+    for unit_id, person_id, fields in people:
+        add_person(store, unit_id, person_id, **fields)
+
+    refused = await _refusal(clerk_token(**claims))
+
+    assert refused.status_code == 403
+    assert refused.detail["code"] == "identity_unlinked"
+    assert link_doc(store) is None
+
+
+@needs_emulator
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("jwks")
+async def test_leaver_is_relinked_by_email(store):
+    """A linked person who has moved squadron is matched again by email."""
+    add_person(store, "661", "p-1", email="jdoe@example.com")
+    await _principal(clerk_token())
+    add_person(store, "661", "p-1", isActive=False)
+    add_person(store, "662", "p-1", email="jdoe@example.com")
+
+    principal = await _principal(clerk_token())
+
+    assert principal.home_unit_id == "662"
+    assert link_doc(store)["unitId"] == "662"
+
+
+@needs_emulator
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("jwks")
+async def test_leaver_with_no_match_is_refused(store):
+    """A linked person who has left, with no new match, is refused."""
+    add_person(store, "661", "p-1", email="jdoe@example.com")
+    await _principal(clerk_token())
+    add_person(store, "661", "p-1", isActive=False)
+
+    refused = await _refusal(clerk_token())
+
+    assert refused.detail["code"] == "identity_unlinked"
