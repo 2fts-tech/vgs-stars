@@ -48,6 +48,10 @@ CLOUD_TASKS_DISPATCH_DELAY_SECONDS = int(
 )
 EXPIRY_OPT_OUTS_COLLECTION = "expiry_opt_outs"
 
+# -- Units ---------------------------------------------------------------------
+# Squadrons registered for modules such as the winch, keyed by STARS org unit id.
+UNITS_COLLECTION = "units"
+
 # -- Roster --------------------------------------------------------------------
 ROSTER_PEOPLE_COLLECTION = "roster_people"
 ROSTER_CODES_COLLECTION = "roster_codes"
