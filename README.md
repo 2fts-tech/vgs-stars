@@ -252,3 +252,11 @@ Scheduled jobs and queued tasks sign in with a Google token from `vgs-stars-api@
    ```
 
 To revoke, remove the user document from `users` or replace the stored hash.
+
+## Registering a Squadron
+
+Squadrons that use a module such as the winch are documents in the `units` collection, keyed by their STARS org unit id, with `name` and `modules`. The roster does not use these; it keeps `STARS_ORG_UNIT_ID`. Every STARS call uses `STARS_API_KEY`, which must be able to read every registered unit. To register a squadron for the winch:
+
+```bash
+poetry run python scripts/units.py --unit-id <STARS org unit id> --name "661 VGS"
+```
