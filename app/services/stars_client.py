@@ -363,6 +363,7 @@ def get_currencies(
     currency_ids: list[int],
     person_ids: list[str],
     timeout: float = 60,
+    skip_unreadable: bool = True,
     failure_level: int = logging.ERROR,
 ) -> dict[str, list[Currency]]:
     """Read each person's standing and expiry on some currencies.
@@ -371,6 +372,8 @@ def get_currencies(
         currency_ids: STARS currency ids.
         person_ids: STARS resource IDs.
         timeout: Seconds to wait for each STARS request.
+        skip_unreadable: Leave out, and log, any currency that doesn't fit the
+            model, instead of failing the whole read.
         failure_level: Log level for a failed request.
 
     Returns:
@@ -390,6 +393,8 @@ def get_currencies(
                     Currency.model_validate(item)
                 )
             except ValidationError:
+                if not skip_unreadable:
+                    raise
                 # One odd record should never cost everyone else their check
                 logger.error("Unusable STARS currency for %s", record.get("id"))
     return held

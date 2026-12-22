@@ -89,12 +89,15 @@ def to_record(
 
 
 def _temporary(error: stars_client.StarsAPIError) -> bool:
-    """Whether asking STARS again might work: no connection, 429 or 5xx."""
+    """Whether asking again might work: a lost connection, 429 or 5xx."""
     cause = error.__cause__
     if isinstance(cause, requests.HTTPError):
         code = cause.response.status_code
         return code == 429 or code >= 500
-    return isinstance(cause, requests.ConnectionError)
+    # The second is a connection lost partway through the answer
+    return isinstance(
+        cause, (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
+    )
 
 
 def _with_retries(read, *args, timeout: float, **kwargs):
@@ -141,6 +144,7 @@ def fetch(person_id: str, timeout: float) -> QualificationRecord:
             [WINCH_ROLLING_CURRENCY_ID],
             [person_id],
             timeout=timeout,
+            skip_unreadable=False,
             failure_level=logging.WARNING,
         )
         try:
@@ -149,9 +153,9 @@ def fetch(person_id: str, timeout: float) -> QualificationRecord:
                 currencies.result().get(person_id, []),
                 datetime.now(UTC),
             )
-        except ValueError as e:
-            # A body that isn't JSON, or a currency that doesn't fit, is a bad
-            # answer from STARS, so it is refused like an outage
+        except (ValueError, TypeError, AttributeError) as e:
+            # A body that isn't JSON or the usual shape, or a currency that
+            # doesn't fit, is a bad answer, so it is refused like an outage
             raise stars_client.StarsAPIError(f"Unreadable STARS answer: {e}") from e
 
 

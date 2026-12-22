@@ -154,7 +154,11 @@ def test_fetch_calls_stars_with_timeout(mocker):
         "R:1", timeout=2, skip_unreadable=True, failure_level=logging.WARNING
     )
     currencies.assert_called_once_with(
-        [23271], ["R:1"], timeout=2, failure_level=logging.WARNING
+        [23271],
+        ["R:1"],
+        timeout=2,
+        skip_unreadable=False,
+        failure_level=logging.WARNING,
     )
     assert record.c005.state == "green"
     assert record.rolling.state == "green"
@@ -305,13 +309,13 @@ async def test_check_now_does_not_wait_on_the_shared_thread_pool(monkeypatch):
     await pending
 
 
-def stars_error(status: int | None) -> stars_client.StarsAPIError:
-    """What stars_client raises: for an HTTP status, or None for no connection."""
-    if status is None:
-        cause = requests.ConnectionError("refused")
+def stars_error(failure: int | Exception) -> stars_client.StarsAPIError:
+    """What stars_client raises for an HTTP status or a failed connection."""
+    if isinstance(failure, Exception):
+        cause = failure
     else:
         response = requests.Response()
-        response.status_code = status
+        response.status_code = failure
         cause = requests.HTTPError(response=response)
     error = stars_client.StarsAPIError("failed")
     error.__cause__ = cause
@@ -325,15 +329,24 @@ def no_waiting(monkeypatch):
 
 
 @pytest.mark.usefixtures("stars_green", "no_waiting")
-@pytest.mark.parametrize("status", [None, 429, 500, 503])
-def test_fetch_retries_a_temporary_failure(mocker, status):
+@pytest.mark.parametrize(
+    "failure",
+    [
+        requests.ConnectionError("refused"),
+        requests.exceptions.ChunkedEncodingError("dropped mid-reply"),
+        429,
+        500,
+        503,
+    ],
+)
+def test_fetch_retries_a_temporary_failure(mocker, failure):
     """A blip is tried again, and the answer is used."""
     auths = mocker.patch.object(
         stars_client,
         "get_eng_auths_for_user",
         side_effect=[
-            stars_error(status),
-            stars_error(status),
+            stars_error(failure),
+            stars_error(failure),
             [auth("C005 Winch Operator", "green", date(2027, 6, 1))],
         ],
     )
@@ -415,3 +428,26 @@ def test_currency_failure_level(mocker, caplog, extra, level):
     with pytest.raises(stars_client.StarsAPIError):
         stars_client.get_currencies([23271], ["R:1"], **extra)
     assert [record.levelname for record in caplog.records] == [level]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "auths, currencies",
+    [
+        ({"data": None}, None),
+        ([1], None),
+        ({"data": []}, [1]),
+        (
+            {"data": []},
+            {"data": [{"id": "R:1", "currencies": [{"id": 23271, "state": "green"}]}]},
+        ),
+    ],
+    ids=["null auths", "auths not an object", "currencies not an object", "no name"],
+)
+async def test_check_now_refuses_an_odd_answer(mocker, auths, currencies):
+    """An answer that can't be read is an outage, never "you hold nothing"."""
+    stars_http(mocker, auths, currencies)
+
+    with pytest.raises(HTTPException) as excinfo:
+        await qualifications.check_now("R:1")
+    assert_stars_unavailable(excinfo)
