@@ -5,9 +5,10 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, time
 
-from fastapi import HTTPException, status
+from fastapi import status
 
 from app.config import WINCH_AUTH_CODES, WINCH_ROLLING_CURRENCY_ID
+from app.errors import api_error
 from app.models.stars import Auth, Currency
 from app.models.winch import QualificationRecord, QualificationStatus
 from app.services import stars_client
@@ -37,11 +38,10 @@ def to_record(
     Returns:
         The record, with anything not held as no state.
     """
-    # An auth's code is the first word of its name, such as "C005 Winch Operator"
     found = [
-        (code.lower(), item.currency_state.lower(), item.expiry)
+        (item.code.lower(), item.currency_state.lower(), item.expiry)
         for item in auths
-        if (code := item.map_name.partition(" ")[0]) in WINCH_AUTH_CODES
+        if item.code in WINCH_AUTH_CODES
     ]
     found += [
         ("rolling", item.state.lower(), item.expiry)
@@ -97,11 +97,9 @@ async def check_now(person_id: str) -> QualificationRecord:
         AttributeError,
     ) as exc:
         logger.error("STARS check failed for %s: %s", person_id, type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={
-                "detail": "STARS can't be reached right now, "
-                "so your qualifications can't be checked.",
-                "code": "stars_unavailable",
-            },
+        raise api_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "stars_unavailable",
+            "STARS can't be reached right now, "
+            "so your qualifications can't be checked.",
         ) from exc

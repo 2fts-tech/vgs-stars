@@ -3,24 +3,17 @@
 # Fixtures shadow their own names by design in pytest.
 # pylint: disable=redefined-outer-name
 
-import os
 from datetime import date, timedelta
 
 import pytest
-from google.cloud import firestore
 
 from app.config import UNITS_COLLECTION
 from app.main import app
 from app.models.identity import Principal
-from app.models.stars import Auth, Currency
+from app.models.stars import Currency
 from app.security import require_principal
 from app.services import stars_client
-from tests.conftest import _wipe  # pylint: disable=protected-access
-
-needs_emulator = pytest.mark.skipif(
-    "FIRESTORE_EMULATOR_HOST" not in os.environ,
-    reason="needs the Firestore emulator: gcloud emulators firestore start",
-)
+from tests.conftest import needs_emulator, stars_auth
 
 PRINCIPAL = Principal(person_id="R:1", name="J Doe", home_unit_id="999")
 
@@ -34,40 +27,25 @@ def signed_in():
 
 
 @pytest.fixture
-def store(signed_in):  # pylint: disable=unused-argument
+def store(store, signed_in):  # pylint: disable=unused-argument
     """Reset the emulator and register 999 for the winch."""
-    _wipe()
-    client = firestore.Client()
-    client.collection(UNITS_COLLECTION).document("999").set(
+    store.collection(UNITS_COLLECTION).document("999").set(
         {"name": "999 VGS", "modules": ["winch"]}
     )
-    return client
-
-
-def stars_auth(state: str, days_left: int = 90) -> Auth:
-    """R:1's C005 as STARS returns it."""
-    return Auth.model_validate(
-        {
-            "id": 1,
-            "mapId": 100,
-            "mapName": "C005 Winch Operator",
-            "state": "Authorised",
-            "currencyState": state,
-            "mapLevel": "1",
-            "resourceId": "R:1",
-            "resourceName": "J Doe",
-            "orgUnitId": 999,
-            "orgUnit": "999 VGS",
-            "expiry": date.today() + timedelta(days=days_left),
-        }
-    )
+    return store
 
 
 @pytest.fixture
 def stars(mocker):
     """STARS answering C005 and rolling green, unless a test changes it."""
     auths = mocker.patch.object(
-        stars_client, "get_eng_auths_for_user", return_value=[stars_auth("green")]
+        stars_client,
+        "get_eng_auths_for_user",
+        return_value=[
+            stars_auth(
+                "C005 Winch Operator", "green", date.today() + timedelta(days=90)
+            )
+        ],
     )
     mocker.patch.object(
         stars_client,
@@ -139,7 +117,8 @@ def test_me_works_with_stars_down(client, stars):
     assert client.get("/me").status_code == 200
 
 
-@pytest.mark.usefixtures("signed_in", "stars")
+@needs_emulator
+@pytest.mark.usefixtures("store", "stars")
 def test_winch_me_reads_stars(client):
     """Your qualifications and what they allow, read now."""
     response = client.get("/winch/me")
@@ -160,7 +139,8 @@ def test_winch_me_reads_stars(client):
     ]
 
 
-@pytest.mark.usefixtures("signed_in")
+@needs_emulator
+@pytest.mark.usefixtures("store")
 @pytest.mark.parametrize(
     "state, days_left, shown, may_inspect",
     [
@@ -173,7 +153,11 @@ def test_winch_me_effective_states(  # pylint: disable=too-many-arguments,too-ma
     client, stars, state, days_left, shown, may_inspect
 ):
     """The state shown allows for expiry, and only green or amber counts."""
-    stars.return_value = [stars_auth(state, days_left)]
+    stars.return_value = [
+        stars_auth(
+            "C005 Winch Operator", state, date.today() + timedelta(days=days_left)
+        )
+    ]
 
     body = client.get("/winch/me").json()
 
@@ -181,7 +165,8 @@ def test_winch_me_effective_states(  # pylint: disable=too-many-arguments,too-ma
     assert ("daily_inspection" in body["allowedActions"]) is may_inspect
 
 
-@pytest.mark.usefixtures("signed_in")
+@needs_emulator
+@pytest.mark.usefixtures("store")
 def test_winch_me_holding_nothing(client, stars):
     """Holding nothing is an answer, not an outage."""
     stars.return_value = []
@@ -195,7 +180,8 @@ def test_winch_me_holding_nothing(client, stars):
     assert body["allowedActions"] == []
 
 
-@pytest.mark.usefixtures("signed_in")
+@needs_emulator
+@pytest.mark.usefixtures("store")
 def test_winch_me_with_stars_down(client, stars):
     """No STARS, no answer: there is nothing to fall back on."""
     stars_down(stars)
@@ -204,6 +190,18 @@ def test_winch_me_with_stars_down(client, stars):
 
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "stars_unavailable"
+
+
+@needs_emulator
+def test_winch_me_needs_a_winch_unit(client, store, stars):
+    """A caller whose unit doesn't use the winch never reaches STARS."""
+    store.collection(UNITS_COLLECTION).document("999").delete()
+
+    response = client.get("/winch/me")
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "winch_not_enabled"
+    stars.assert_not_called()
 
 
 @needs_emulator

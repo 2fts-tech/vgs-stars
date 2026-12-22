@@ -60,17 +60,20 @@ def person_key(person_id: str, unit_id: str = STARS_ORG_UNIT_ID) -> str:
     return f"{unit_id}:{quote(person_id, safe='')}"
 
 
-async def get_person(person_id: str) -> RosterPerson | None:
+async def get_person(
+    person_id: str, unit_id: str = STARS_ORG_UNIT_ID
+) -> RosterPerson | None:
     """Read a cached squadron member who has not left.
 
     Args:
         person_id: STARS person identifier.
+        unit_id: STARS org unit id; the roster's own squadron unless given.
 
     Returns:
         The person, or None if they are not on the squadron or have left.
     """
     col = database.get_collection(ROSTER_PEOPLE_COLLECTION)
-    snapshot = await col.document(person_key(person_id)).get()
+    snapshot = await col.document(person_key(person_id, unit_id)).get()
     if not snapshot.exists:
         return None
     person = RosterPerson.model_validate(snapshot.to_dict())
@@ -184,8 +187,7 @@ async def sync_people(unit_id: str = STARS_ORG_UNIT_ID) -> tuple[int, int]:
         if doc.id not in seen and (doc.to_dict() or {}).get("isActive", True)
     ]
     for reference in departed:
-        # Name and role stay for old answers and a return; the address goes.
-        await reference.update({"isActive": False, "email": firestore.DELETE_FIELD})
+        await _mark_left(reference)
     if departed:
         logger.warning(
             "Marked inactive in unit %s: %s", unit_id, [ref.id for ref in departed]
@@ -200,19 +202,55 @@ async def sync_people(unit_id: str = STARS_ORG_UNIT_ID) -> tuple[int, int]:
     return len(people), len(departed)
 
 
+async def _mark_left(reference) -> None:
+    """Mark a cached person as gone, keeping name and role for old answers."""
+    # The address goes, so nothing is sent to someone who has left.
+    await reference.update({"isActive": False, "email": firestore.DELETE_FIELD})
+
+
+async def _deactivate_unsynced_units(unit_ids: set[str]) -> int:
+    """Mark inactive everyone still active in a unit that is no longer registered.
+
+    Args:
+        unit_ids: The units whose people stay, synced or not.
+
+    Returns:
+        How many people were marked inactive.
+    """
+    col = database.get_collection(ROSTER_PEOPLE_COLLECTION)
+    stranded = [
+        doc.reference
+        async for doc in col.stream()
+        if (data := doc.to_dict() or {}).get("squadronId") not in unit_ids
+        and data.get("isActive", True)
+    ]
+    for reference in stranded:
+        await _mark_left(reference)
+    if stranded:
+        logger.warning(
+            "Marked inactive, unit no longer registered: %s",
+            [ref.id for ref in stranded],
+        )
+    return len(stranded)
+
+
 async def sync_all_people() -> tuple[int, int, list[str]]:
     """Sync the roster's squadron and every registered unit, each once.
 
     One unit failing is logged as an error, so the alert fires, and the rest
-    still sync.
+    still sync. People in a unit that is no longer registered are marked
+    inactive, so they stop resolving as EAGLE callers.
 
     Returns:
         People synced and newly marked inactive across all units, and the ids of
         the units that failed.
     """
     unit_ids = {STARS_ORG_UNIT_ID}
+    registered = None
     try:
         unit_ids.update(unit.unit_id for unit in await units.list_units())
+        # A unit document that can't be read still keeps its people
+        registered = await units.registered_ids()
     except Exception:  # pylint: disable=broad-exception-caught
         # The roster's own squadron must still sync if the registry can't be read.
         logger.exception("Registered units unreadable, syncing %s only", unit_ids)
@@ -228,6 +266,9 @@ async def sync_all_people() -> tuple[int, int, list[str]]:
             continue
         synced += unit_synced
         deactivated += unit_deactivated
+    if registered is not None:
+        # Not when the registry is unreadable, or every other unit would be wiped
+        deactivated += await _deactivate_unsynced_units(unit_ids | registered)
     return synced, deactivated, failed
 
 

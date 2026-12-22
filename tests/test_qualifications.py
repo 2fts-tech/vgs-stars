@@ -11,30 +11,12 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from fastapi import HTTPException
 
-from app.models.stars import Auth, Currency
+from app.models.stars import Currency
 from app.services import stars_client
 from app.winch import qualifications
+from tests.conftest import stars_auth
 
 CHECKED = datetime(2026, 12, 20, 12, tzinfo=UTC)
-
-
-def auth(map_name: str, state: str, expiry: date | None = None) -> Auth:
-    """An engineering auth as STARS returns it."""
-    return Auth.model_validate(
-        {
-            "id": 1,
-            "mapId": 100,
-            "mapName": map_name,
-            "state": "Authorised",
-            "currencyState": state,
-            "mapLevel": "1",
-            "resourceId": "R:1",
-            "resourceName": "J Doe",
-            "orgUnitId": 999,
-            "orgUnit": "999 VGS",
-            "expiry": expiry,
-        }
-    )
 
 
 def rolling(state: str, expiry: date | None = None, currency_id: int = 23271):
@@ -53,10 +35,10 @@ def test_auths_matched_by_code():
     """C005, E004 and C003 come from the first word of mapName; others are ignored."""
     record = qualifications.to_record(
         [
-            auth("C005 Winch Operator", "green", date(2027, 6, 1)),
-            auth("E004 Winch Instructor", "amber", date(2027, 1, 10)),
-            auth("C003 Winch Examiner", "red", date(2026, 11, 1)),
-            auth("AM001 Something Else", "green", date(2027, 6, 1)),
+            stars_auth("C005 Winch Operator", "green", date(2027, 6, 1)),
+            stars_auth("E004 Winch Instructor", "amber", date(2027, 1, 10)),
+            stars_auth("C003 Winch Examiner", "red", date(2026, 11, 1)),
+            stars_auth("AM001 Something Else", "green", date(2027, 6, 1)),
         ],
         [],
         CHECKED,
@@ -96,7 +78,7 @@ def test_none_and_nil_mean_not_held():
     """STARS's ways of saying "not held" all store as no state."""
     for state in ("none", "nil", "None", ""):
         record = qualifications.to_record(
-            [auth("C005 Winch Operator", state)], [rolling(state)], CHECKED
+            [stars_auth("C005 Winch Operator", state)], [rolling(state)], CHECKED
         )
         assert record.c005.state is None, state
         assert record.rolling.state is None, state
@@ -109,7 +91,7 @@ def test_none_and_nil_mean_not_held():
 def test_grey_stays_grey():
     """Grey is kept, lower case, so the rules can refuse it."""
     record = qualifications.to_record(
-        [auth("C005 Winch Operator", "Grey", date(2027, 6, 1))], [], CHECKED
+        [stars_auth("C005 Winch Operator", "Grey", date(2027, 6, 1))], [], CHECKED
     )
 
     assert record.c005.state == "grey"
@@ -119,10 +101,10 @@ def test_duplicate_code_best_state_wins():
     """Held twice, the better state wins, then the later expiry."""
     record = qualifications.to_record(
         [
-            auth("C005 Winch Operator", "red", date(2027, 9, 1)),
-            auth("C005 Winch Operator", "green", date(2027, 3, 1)),
-            auth("E004 Winch Instructor", "green", date(2027, 3, 1)),
-            auth("E004 Winch Instructor", "green", date(2027, 8, 1)),
+            stars_auth("C005 Winch Operator", "red", date(2027, 9, 1)),
+            stars_auth("C005 Winch Operator", "green", date(2027, 3, 1)),
+            stars_auth("E004 Winch Instructor", "green", date(2027, 3, 1)),
+            stars_auth("E004 Winch Instructor", "green", date(2027, 8, 1)),
         ],
         [],
         CHECKED,
@@ -139,7 +121,7 @@ async def test_check_now_asks_stars_for_one_person(mocker):
     auths = mocker.patch.object(
         stars_client,
         "get_eng_auths_for_user",
-        return_value=[auth("C005 Winch Operator", "green", date(2027, 6, 1))],
+        return_value=[stars_auth("C005 Winch Operator", "green", date(2027, 6, 1))],
     )
     currencies = mocker.patch.object(
         stars_client,
@@ -162,7 +144,7 @@ def stars_green(mocker):
     mocker.patch.object(
         stars_client,
         "get_eng_auths_for_user",
-        return_value=[auth("C005 Winch Operator", "green", date(2027, 6, 1))],
+        return_value=[stars_auth("C005 Winch Operator", "green", date(2027, 6, 1))],
     )
     return mocker.patch.object(
         stars_client,

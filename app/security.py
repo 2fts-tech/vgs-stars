@@ -20,6 +20,7 @@ from app.config import (
     SCOPE_ROSTER_JOBS,
     SCOPE_STARS,
 )
+from app.errors import api_error
 from app.models.identity import Principal
 from app.models.roster import Role
 from app.services import api_keys, identity, roster_auth
@@ -52,7 +53,7 @@ async def verify_api_key(
     # Firestore-backed keys (no static shortcuts)
     try:
         record = await api_keys.resolve_api_key(api_key)
-    except Exception as exc:  # pragma: no cover - defensive logging
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.error("API key validation failed: %s", exc, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -208,7 +209,7 @@ async def verify_session(
 
     try:
         session = await roster_auth.resolve_session(credentials.credentials)
-    except Exception as exc:  # pragma: no cover - defensive logging
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.error("Session lookup failed: %s", exc, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -263,12 +264,22 @@ def new_clerk_key_client() -> jwt.PyJWKClient:
     """Build the client that fetches and caches Clerk's signing keys.
 
     Returns:
-        A client holding the key set for an hour; an unknown key id refetches.
+        A client holding the key set for an hour, so a key Clerk withdraws stops
+        working within the hour; an unknown key id refetches.
     """
-    return jwt.PyJWKClient(CLERK_JWKS_URL, cache_keys=True, lifespan=3600, timeout=5)
+    return jwt.PyJWKClient(CLERK_JWKS_URL, lifespan=3600, timeout=5)
 
 
 _clerk_keys = new_clerk_key_client()
+
+
+def _auth_unavailable() -> HTTPException:
+    """The 503 for when a caller can't be checked right now."""
+    return api_error(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "auth_unavailable",
+        "Authentication unavailable",
+    )
 
 
 async def verify_clerk_token(
@@ -286,9 +297,10 @@ async def verify_clerk_token(
         HTTPException: 401 if the token is absent, badly signed, expired or made
             by or for someone else, or 503 if Clerk's keys can't be fetched.
     """
-    invalid = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail={"detail": "Sign-in required", "code": "invalid_token"},
+    invalid = api_error(
+        status.HTTP_401_UNAUTHORIZED,
+        "invalid_token",
+        "Sign-in required",
         headers={"WWW-Authenticate": "Bearer"},
     )
     if not credentials:
@@ -311,10 +323,7 @@ async def verify_clerk_token(
         )
     except jwt.PyJWKClientConnectionError as exc:
         logger.error("Could not fetch Clerk signing keys: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"detail": "Authentication unavailable", "code": "auth_unavailable"},
-        ) from exc
+        raise _auth_unavailable() from exc
     except jwt.PyJWTError as exc:
         # Only the kind of failure, never the token itself
         logger.warning("Clerk token refused: %s", type(exc).__name__)
@@ -336,20 +345,15 @@ async def require_principal(claims: dict = Depends(verify_clerk_token)) -> Princ
     """
     try:
         principal = await identity.resolve(claims)
-    except Exception as exc:  # pragma: no cover - defensive logging
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.error("Identity lookup failed: %s", exc, exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"detail": "Authentication unavailable", "code": "auth_unavailable"},
-        ) from exc
+        raise _auth_unavailable() from exc
 
     if principal is None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "detail": "This account isn't linked to a STARS person. "
-                "Ask your unit admin to link it.",
-                "code": "identity_unlinked",
-            },
+        raise api_error(
+            status.HTTP_403_FORBIDDEN,
+            "identity_unlinked",
+            "This account isn't linked to a STARS person. "
+            "Ask your unit admin to link it.",
         )
     return principal

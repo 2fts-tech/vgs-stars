@@ -3,22 +3,26 @@
 Used when the account's email doesn't match exactly one person in STARS.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 
-from app.models.identity import LinkRequest, Principal
+from app.errors import api_error
+from app.models.identity import IdentityLink, LinkRequest, Principal
 from app.security import require_principal
-from app.services import identity
-from app.winch.policy import refuse
+from app.services import identity, roster_auth
 
 router = APIRouter(prefix="/units/{unit_id}", tags=["winch"])
 
 
-@router.post("/links", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/links",
+    status_code=status.HTTP_201_CREATED,
+    response_model=IdentityLink,
+)
 async def link_account(
     unit_id: str,
     body: LinkRequest,
     principal: Principal = Depends(require_principal),
-) -> dict:
+) -> IdentityLink:
     """Link a Clerk account to a person in the admin's own unit.
 
     Args:
@@ -31,21 +35,29 @@ async def link_account(
 
     Raises:
         HTTPException: 403 ``not_unit_admin`` unless the caller is an admin of
-            this unit, or 404 ``person_not_found`` unless the person is in it.
+            this unit, 404 ``person_not_found`` unless the person is in it, or
+            403 ``linked_elsewhere`` if the account is someone's in another unit.
     """
     if not principal.is_admin or principal.home_unit_id != unit_id:
-        raise refuse("not_unit_admin", "Only this unit's admins can link accounts")
-
-    person = await identity.active_person(unit_id, body.person_id)
-    if person is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={
-                "detail": "No such person in this unit",
-                "code": "person_not_found",
-            },
+        raise api_error(
+            status.HTTP_403_FORBIDDEN,
+            "not_unit_admin",
+            "Only this unit's admins can link accounts",
         )
 
-    # Replaces any earlier link, so a wrong one is put right the same way
-    await identity.save_link(body.clerk_sub, person, principal.person_id)
-    return {"clerkSub": body.clerk_sub, "personId": person.person_id, "unitId": unit_id}
+    person = await roster_auth.get_person(body.person_id, unit_id)
+    if person is None:
+        raise api_error(
+            status.HTTP_404_NOT_FOUND, "person_not_found", "No such person in this unit"
+        )
+
+    # An admin may put right their own unit's links, never take another unit's
+    current = await identity.linked_person(body.clerk_sub)
+    if current is not None and current.squadron_id != unit_id:
+        raise api_error(
+            status.HTTP_403_FORBIDDEN,
+            "linked_elsewhere",
+            "This account belongs to someone in another unit",
+        )
+
+    return await identity.save_link(body.clerk_sub, person, principal.person_id)

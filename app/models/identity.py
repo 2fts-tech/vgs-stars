@@ -37,8 +37,10 @@ class LinkRequest(BaseModel):
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
-    clerk_sub: str = Field(min_length=1)
-    person_id: str = Field(min_length=1)
+    # Clerk user ids are user_ and base62
+    clerk_sub: str = Field(pattern=r"^user_[A-Za-z0-9]{1,64}$")
+    # STARS person ids have no published format; person_key quotes them
+    person_id: str = Field(min_length=1, max_length=128)
 
 
 class MeResponse(BaseModel):

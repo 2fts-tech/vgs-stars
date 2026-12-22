@@ -93,11 +93,9 @@ class TestEffectiveState:
     )
     def test_only_green_and_amber_are_valid(self, state, valid):
         """Only green and amber are valid."""
-        assert policy.is_valid(status(state), NOW) is valid
-
-    def test_nil_is_not_valid(self):
-        """Nil is not valid."""
-        assert policy.is_valid(QualificationStatus(), NOW) is False
+        assert (
+            policy.effective_state(status(state), NOW) in policy.VALID_STATES
+        ) is valid
 
 
 class TestEffectiveQualifications:

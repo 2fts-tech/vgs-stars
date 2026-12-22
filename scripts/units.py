@@ -37,7 +37,7 @@ def register_unit(unit_id: str, name: str, modules: tuple[str, ...]) -> None:
     )
     # Use synchronous client for CLI script
     firestore.Client().collection(UNITS_COLLECTION).document(unit_id).set(
-        unit.model_dump(by_alias=True, exclude={"unit_id"})
+        unit.to_document()
     )
     click.echo(f"Unit    : {unit_id} ({name})")
     click.echo(f"Modules : {', '.join(modules)}")

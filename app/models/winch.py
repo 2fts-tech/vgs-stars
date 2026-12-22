@@ -5,8 +5,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-# Generated aliases keep __init__ on the field names, which per-field alias= breaks.
-DOCUMENT = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="allow")
+from app.models.roster import DOCUMENT
 
 
 class QualificationStatus(BaseModel):

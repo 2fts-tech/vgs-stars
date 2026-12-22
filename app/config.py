@@ -9,7 +9,7 @@ import logging
 import os
 import sys
 from datetime import datetime as dt
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 # -- STARS API -----------------------------------------------------------------
 STARS_URI = os.environ["STARS_URI"]
@@ -54,6 +54,10 @@ CLERK_ISSUER = os.environ["CLERK_ISSUER"]
 # Set by the Clerk JWT template, so a token made for another app is turned away
 CLERK_AUDIENCE = os.environ["CLERK_AUDIENCE"]
 CLERK_JWKS_URL = os.environ["CLERK_JWKS_URL"]
+# Keys and issuer over TLS only, so nobody on the path can swap the keys
+for _name in ("CLERK_ISSUER", "CLERK_JWKS_URL"):
+    if urlparse(os.environ[_name]).scheme != "https":
+        raise ValueError(f"{_name} must be an https URL")
 # Which STARS person each Clerk account is, keyed clerk:{sub}
 IDENTITY_LINKS_COLLECTION = "identity_links"
 

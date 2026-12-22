@@ -10,7 +10,7 @@ import pytest
 import requests
 
 from app.config import ROSTER_PEOPLE_COLLECTION, STARS_ORG_UNIT_ID, UNITS_COLLECTION
-from app.models.roster import Role
+from app.models.roster import Role, RosterPerson
 from app.models.stars import Person, User
 from app.services import roster_auth, stars_client, units
 from tests.conftest import ADMIN_EMAIL, JOBS_KEY, deactivate
@@ -439,3 +439,69 @@ def test_unit_listing_failure_still_syncs_661(client, seed, mocker, caplog):
     assert response.json()["failedUnits"] == []
     lookup.assert_called_once_with(STARS_ORG_UNIT_ID)
     assert any(record.levelname == "ERROR" for record in caplog.records)
+
+
+def test_stored_addresses_are_trimmed_and_lower_case():
+    """EAGLE matches a Clerk email exactly, so STARS addresses are normalised."""
+    person = RosterPerson(
+        squadron_id="999", person_id="p-9", name="J Doe", email=" JDoe@Example.COM "
+    )
+
+    assert person.email == "jdoe@example.com"
+
+
+@needs_emulator
+def test_people_of_a_deregistered_unit_are_marked_inactive(client, seed, mocker):
+    """A unit taken out of units stops resolving its people as EAGLE callers."""
+    _register(seed, "999")
+    _unit_lists(mocker, {STARS_ORG_UNIT_ID: ["p-1043", "p-2210"], "999": ["p-9"]})
+    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+    seed.collection(UNITS_COLLECTION).document("999").delete()
+
+    response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+
+    assert response.json()["deactivated"] == 1
+    gone = seed.collection(ROSTER_PEOPLE_COLLECTION).document("999:p-9").get()
+    assert gone.to_dict()["isActive"] is False
+    admin = seed.collection(ROSTER_PEOPLE_COLLECTION).document(
+        f"{STARS_ORG_UNIT_ID}:p-1043"
+    )
+    assert admin.get().to_dict()["isActive"] is True
+
+
+@needs_emulator
+def test_unreadable_registry_deactivates_no_other_unit(client, seed, mocker):
+    """If units can't be read, other units' people are left as they were."""
+    _register(seed, "999")
+    _unit_lists(mocker, {STARS_ORG_UNIT_ID: ["p-1043", "p-2210"], "999": ["p-9"]})
+    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+    mocker.patch.object(units, "list_units", side_effect=RuntimeError("firestore"))
+
+    response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+
+    assert response.json()["deactivated"] == 0
+    kept = seed.collection(ROSTER_PEOPLE_COLLECTION).document("999:p-9").get()
+    assert kept.to_dict()["isActive"] is True
+
+
+@needs_emulator
+def test_malformed_unit_keeps_its_people(client, seed, mocker):
+    """A unit document that can't be read never deactivates that unit's people."""
+    seed.collection(UNITS_COLLECTION).document("999").set({"modules": ["winch"]})
+    seed.collection(ROSTER_PEOPLE_COLLECTION).document("999:p-9").set(
+        {
+            "squadronId": "999",
+            "personId": "p-9",
+            "name": "X",
+            "email": "p-9@example.com",
+            "isActive": True,
+        }
+    )
+    _unit_lists(mocker, {STARS_ORG_UNIT_ID: ["p-1043", "p-2210"]})
+
+    response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+
+    assert response.json()["deactivated"] == 0
+    kept = seed.collection(ROSTER_PEOPLE_COLLECTION).document("999:p-9").get()
+    assert kept.to_dict()["isActive"] is True
+    assert kept.to_dict()["email"] == "p-9@example.com"

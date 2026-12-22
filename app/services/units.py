@@ -16,6 +16,19 @@ from app.services import database
 logger = logging.getLogger(__name__)
 
 
+def _to_unit(snapshot) -> Unit | None:
+    """Read a unit document, or None if it can't be read.
+
+    An error is logged so the alert fires; a hand-edited unit is refused, not a
+    crash, and the other squadrons still work.
+    """
+    try:
+        return Unit.model_validate({**snapshot.to_dict(), "unitId": snapshot.id})
+    except ValidationError as e:
+        logger.error("Unusable unit document %s: %s", snapshot.id, e)
+        return None
+
+
 async def get_unit(unit_id: str, module: str = "winch") -> Unit | None:
     """Read a registered squadron, if it uses a module.
 
@@ -29,11 +42,8 @@ async def get_unit(unit_id: str, module: str = "winch") -> Unit | None:
     snapshot = await database.get_collection(UNITS_COLLECTION).document(unit_id).get()
     if not snapshot.exists:
         return None
-    try:
-        unit = Unit.model_validate({**snapshot.to_dict(), "unitId": unit_id})
-    except ValidationError as e:
-        # An error so the alert fires; a hand-edited unit is refused, not a crash
-        logger.error("Unusable unit document %s: %s", unit_id, e)
+    unit = _to_unit(snapshot)
+    if unit is None:
         return None
     if not unit.has_module(module):
         logger.info("Unit %s does not use the %s module", unit_id, module)
@@ -48,8 +58,22 @@ async def save_unit(unit: Unit) -> None:
         unit: The squadron to store at ``units/{unitId}``.
     """
     await database.get_collection(UNITS_COLLECTION).document(unit.unit_id).set(
-        unit.model_dump(by_alias=True, exclude={"unit_id"})
+        unit.to_document()
     )
+
+
+async def registered_ids() -> set[str]:
+    """Every unit id with a ``units`` document, readable or not.
+
+    Returns:
+        The document ids, so a hand-edited unit still counts as registered.
+    """
+    return {
+        reference.id
+        async for reference in database.get_collection(
+            UNITS_COLLECTION
+        ).list_documents()
+    }
 
 
 async def list_units() -> list[Unit]:
@@ -59,13 +83,9 @@ async def list_units() -> list[Unit]:
         The usable units, in unit id order. A document that can't be read is
         left out and logged.
     """
-    found = []
-    async for snapshot in database.get_collection(UNITS_COLLECTION).stream():
-        try:
-            found.append(
-                Unit.model_validate({**snapshot.to_dict(), "unitId": snapshot.id})
-            )
-        except ValidationError as e:
-            # An error so the alert fires; the other squadrons are still listed
-            logger.error("Unusable unit document %s: %s", snapshot.id, e)
+    found = [
+        unit
+        async for snapshot in database.get_collection(UNITS_COLLECTION).stream()
+        if (unit := _to_unit(snapshot)) is not None
+    ]
     return sorted(found, key=lambda unit: unit.unit_id)

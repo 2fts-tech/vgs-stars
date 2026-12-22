@@ -305,10 +305,9 @@ def _lapsed(
     # Single auths take their row name from STARS
     labels: dict[str, str] = {}
     for a in auths:
-        code = next(iter(a.map_name.split()), "")
-        row = _ROW_OF.get(code)
+        row = _ROW_OF.get(a.code)
         if row is not None and a.resource_id in names and a.expiry and a.expiry <= last:
-            labels.setdefault(code, a.map_name)
+            labels.setdefault(a.code, a.map_name)
             hits.append((row, a.resource_id, a.expiry < today, a.expiry))
     return hits, labels
 

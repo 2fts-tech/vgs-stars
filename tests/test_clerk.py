@@ -5,7 +5,6 @@
 
 import io
 import json
-import os
 import time
 import urllib.error
 
@@ -14,7 +13,6 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from google.cloud import firestore
 
 from app import security
 from app.config import (
@@ -23,8 +21,10 @@ from app.config import (
     IDENTITY_LINKS_COLLECTION,
     ROSTER_PEOPLE_COLLECTION,
 )
+from app.main import app
 from app.models.identity import Principal
-from tests.conftest import _wipe  # pylint: disable=protected-access
+from app.services import identity
+from tests.conftest import needs_emulator
 
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -159,18 +159,6 @@ async def test_unreachable_keys_is_503(jwks):
 
 # -- Linking to STARS people -------------------------------------------------
 
-needs_emulator = pytest.mark.skipif(
-    "FIRESTORE_EMULATOR_HOST" not in os.environ,
-    reason="needs the Firestore emulator: gcloud emulators firestore start",
-)
-
-
-@pytest.fixture
-def store():
-    """Reset the emulator and hand back a synchronous client."""
-    _wipe()
-    return firestore.Client()
-
 
 def add_person(store, unit_id: str, person_id: str, **fields) -> None:
     """Seed a synced person, active and a member unless told otherwise."""
@@ -214,11 +202,11 @@ async def _refusal(token: str) -> HTTPException:
 async def test_first_sign_in_links_by_email(store):
     """A verified email matching one person links the account to them."""
     add_person(
-        store, "661", "p-1", email="JDoe@Example.com ", name="J Doe", role="admin"
+        store, "661", "p-1", email="jdoe@example.com", name="J Doe", role="admin"
     )
     add_person(store, "661", "p-2")
 
-    principal = await _principal(clerk_token(email="jdoe@example.COM"))
+    principal = await _principal(clerk_token(email=" JDoe@Example.COM"))
 
     assert principal == Principal(
         person_id="p-1", name="J Doe", home_unit_id="661", is_admin=True
@@ -285,7 +273,7 @@ async def test_principal_reflects_the_person_now(store):
         pytest.param(
             [
                 ("661", "p-1", {"email": "jdoe@example.com"}),
-                ("662", "p-2", {"email": "JDOE@example.com"}),
+                ("662", "p-2", {"email": "jdoe@example.com"}),
             ],
             {},
             id="two-people",
@@ -375,11 +363,10 @@ def test_admin_links_own_person(client, store, admin_token):
     response = _link_by_hand(client, admin_token)
 
     assert response.status_code == 201
-    assert response.json() == {
-        "clerkSub": "user_new",
-        "personId": "p-2",
-        "unitId": "661",
-    }
+    body = response.json()
+    assert body["personId"] == "p-2"
+    assert body["unitId"] == "661"
+    assert body["linkedBy"] == "p-1"
     link = link_doc(store, "user_new")
     assert link["personId"] == "p-2"
     assert link["linkedBy"] == "p-1"
@@ -387,7 +374,7 @@ def test_admin_links_own_person(client, store, admin_token):
     # Their sign-in now resolves (as a member, so refused here) though no email matches
     me = client.post(
         "/units/661/links",
-        json={"clerkSub": "x", "personId": "p-1"},
+        json={"clerkSub": "user_x", "personId": "p-1"},
         headers={
             "Authorization": f"Bearer {clerk_token(sub='user_new', email='a@b.c')}"
         },
@@ -448,6 +435,70 @@ def test_admin_cannot_link_someone_not_in_unit(client, store, admin_token, perso
     assert response.status_code == 404
     assert response.json()["detail"]["code"] == "person_not_found"
     assert link_doc(store, "user_new") is None
+
+
+@needs_emulator
+@pytest.mark.usefixtures("jwks")
+def test_admin_cannot_take_another_units_account(client, store, admin_token):
+    """An account linked to someone active in 662 can't be relinked from 661."""
+    add_person(store, "662", "p-9", email="other@example.com")
+    token = clerk_token(sub="user_new", email="other@example.com")
+    client.get("/me", headers={"Authorization": f"Bearer {token}"})
+    assert link_doc(store, "user_new")["unitId"] == "662"
+
+    response = _link_by_hand(client, admin_token)
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "linked_elsewhere"
+    assert link_doc(store, "user_new")["personId"] == "p-9"
+
+
+@needs_emulator
+@pytest.mark.usefixtures("jwks")
+def test_admin_can_take_over_a_leavers_account(client, store, admin_token):
+    """An account whose 662 person has left can be linked to a 661 person."""
+    add_person(store, "662", "p-9", email="other@example.com")
+    token = clerk_token(sub="user_new", email="other@example.com")
+    client.get("/me", headers={"Authorization": f"Bearer {token}"})
+    add_person(store, "662", "p-9", isActive=False)
+
+    response = _link_by_hand(client, admin_token)
+
+    assert response.status_code == 201
+    assert link_doc(store, "user_new")["unitId"] == "661"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"clerkSub": "not-a-clerk-id", "personId": "p-2"},
+        {"clerkSub": "user_" + "a" * 65, "personId": "p-2"},
+        {"clerkSub": "user_new", "personId": "p" * 129},
+    ],
+)
+@pytest.mark.usefixtures("jwks")
+def test_malformed_link_request_is_rejected(client, body):
+    """Ids that can't be a Clerk user or a STARS person never reach Firestore."""
+    admin = Principal(person_id="p-1", name="J Doe", home_unit_id="661", is_admin=True)
+    app.dependency_overrides[security.require_principal] = lambda: admin
+    try:
+        response = client.post("/units/661/links", json=body)
+    finally:
+        app.dependency_overrides.pop(security.require_principal, None)
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_identity_store_down_is_503(mocker):
+    """If the link or person can't be read, the caller is told to retry."""
+    mocker.patch.object(identity, "resolve", side_effect=RuntimeError("down"))
+
+    with pytest.raises(HTTPException) as refused:
+        await security.require_principal({"sub": "user_abc"})
+
+    assert refused.value.status_code == 503
+    assert refused.value.detail["code"] == "auth_unavailable"
 
 
 @needs_emulator

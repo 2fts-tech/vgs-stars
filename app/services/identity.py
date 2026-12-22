@@ -11,11 +11,13 @@ import logging
 from datetime import UTC, datetime
 from urllib.parse import quote
 
+from google.cloud.firestore_v1 import FieldFilter
+
 from app.config import IDENTITY_LINKS_COLLECTION, ROSTER_PEOPLE_COLLECTION
 from app.models.identity import IdentityLink, Principal
-from app.models.roster import Role, RosterPerson
+from app.models.roster import Role, RosterPerson, normalise_email
 from app.services import database
-from app.services.roster_auth import person_key
+from app.services.roster_auth import get_person
 
 logger = logging.getLogger(__name__)
 
@@ -30,11 +32,6 @@ def _link_ref(sub: str):
     )
 
 
-def _normalise(email: str | None) -> str:
-    """An address as compared: trimmed and lower case."""
-    return (email or "").strip().lower()
-
-
 def to_principal(person: RosterPerson) -> Principal:
     """The caller as a person stands now in the people cache."""
     return Principal(
@@ -45,48 +42,47 @@ def to_principal(person: RosterPerson) -> Principal:
     )
 
 
-async def active_person(unit_id: str, person_id: str) -> RosterPerson | None:
-    """Read a synced person who is still in a unit.
-
-    Args:
-        unit_id: STARS org unit id.
-        person_id: STARS person id.
-
-    Returns:
-        The person, or None if they were never synced there or have left.
-    """
-    snapshot = (
-        await database.get_collection(ROSTER_PEOPLE_COLLECTION)
-        .document(person_key(person_id, unit_id))
-        .get()
-    )
-    if not snapshot.exists:
-        return None
-    person = RosterPerson.model_validate(snapshot.to_dict())
-    return person if person.is_active else None
-
-
 async def _people_with_email(email: str) -> list[RosterPerson]:
     """Every active person, in any unit, whose STARS address is this one.
 
-    Firestore can't compare ignoring case and roster_people gains no fields, so
-    this reads the whole cache. It only runs when an account has no usable link.
+    The people sync stores addresses lower case, so this is an exact match.
     """
-    found = []
-    async for snapshot in database.get_collection(ROSTER_PEOPLE_COLLECTION).stream():
-        person = RosterPerson.model_validate(snapshot.to_dict())
-        if person.is_active and _normalise(person.email) == email:
-            found.append(person)
-    return found
+    query = database.get_collection(ROSTER_PEOPLE_COLLECTION).where(
+        filter=FieldFilter("email", "==", email)
+    )
+    found = [RosterPerson.model_validate(doc.to_dict()) async for doc in query.stream()]
+    return [person for person in found if person.is_active]
 
 
-async def save_link(sub: str, person: RosterPerson, linked_by: str) -> None:
+async def linked_person(sub: str) -> RosterPerson | None:
+    """The person a Clerk user is linked to, if they are still in that unit.
+
+    Args:
+        sub: Clerk user id.
+
+    Returns:
+        The person, or None if there is no link or the person has left.
+    """
+    snapshot = await _link_ref(sub).get()
+    if not snapshot.exists:
+        return None
+    link = IdentityLink.model_validate(snapshot.to_dict())
+    person = await get_person(link.person_id, link.unit_id)
+    if person is None:
+        logger.info("Clerk user %s is linked to a leaver", sub)
+    return person
+
+
+async def save_link(sub: str, person: RosterPerson, linked_by: str) -> IdentityLink:
     """Link a Clerk user to a person, replacing any earlier link.
 
     Args:
         sub: Clerk user id.
         person: The person they are.
         linked_by: ``email``, or the personId of the admin who linked them.
+
+    Returns:
+        The link as stored.
     """
     link = IdentityLink(
         person_id=person.person_id,
@@ -102,6 +98,7 @@ async def save_link(sub: str, person: RosterPerson, linked_by: str) -> None:
         person.squadron_id,
         linked_by,
     )
+    return link
 
 
 async def resolve(claims: dict) -> Principal | None:
@@ -115,16 +112,12 @@ async def resolve(claims: dict) -> Principal | None:
         active person.
     """
     sub = claims["sub"]
-    snapshot = await _link_ref(sub).get()
-    if snapshot.exists:
-        link = IdentityLink.model_validate(snapshot.to_dict())
-        person = await active_person(link.unit_id, link.person_id)
-        if person is not None:
-            return to_principal(person)
-        logger.info("Clerk user %s is linked to a leaver, matching again", sub)
+    person = await linked_person(sub)
+    if person is not None:
+        return to_principal(person)
 
     # Only Clerk's own boolean counts, so a stringly "true" can't sneak through
-    email = _normalise(claims.get("email"))
+    email = normalise_email(claims.get("email"))
     if claims.get("email_verified") is not True or not email:
         logger.warning("Clerk user %s has no verified email to link by", sub)
         return None

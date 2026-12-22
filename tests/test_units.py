@@ -3,31 +3,17 @@
 # Fixtures shadow their own names by design in pytest.
 # pylint: disable=redefined-outer-name
 
-import os
 
 import pytest
 from click.testing import CliRunner
-from google.cloud import firestore
 
 from app.config import UNITS_COLLECTION
 from app.models.unit import Unit
 from app.services import units
 from scripts.units import register_unit
-from tests.conftest import _wipe  # pylint: disable=protected-access
-
-needs_emulator = pytest.mark.skipif(
-    "FIRESTORE_EMULATOR_HOST" not in os.environ,
-    reason="needs the Firestore emulator: gcloud emulators firestore start",
-)
+from tests.conftest import needs_emulator
 
 UNIT_661 = Unit(unitId="661", name="661 VGS", modules=["winch"])
-
-
-@pytest.fixture
-def store():
-    """Reset the emulator and hand back a synchronous client."""
-    _wipe()
-    return firestore.Client()
 
 
 def test_unit_reads_firestore_shape():

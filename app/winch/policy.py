@@ -11,22 +11,25 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
 
+from app.config import ROSTER_TIMEZONE
+from app.errors import api_error
 from app.models.winch import QualificationRecord, QualificationStatus
+from app.services.stars_client import CURRENT_STATES as VALID_STATES
 
 AMBER_WINDOW = timedelta(days=30)
-SQUADRON_TZ = ZoneInfo("Europe/London")
+SQUADRON_TZ = ZoneInfo(ROSTER_TIMEZONE)
 # A sign-on's qualifications last this long: the DHO limit is 4 hours' operating
 SIGN_ON_LASTS = timedelta(hours=4)
-VALID_STATES = frozenset({"green", "amber"})
-QUALIFICATIONS = ("c005", "e004", "c003", "rolling")
+QUALIFICATIONS = tuple(
+    name
+    for name, field in QualificationRecord.model_fields.items()
+    if field.annotation is QualificationStatus
+)
 
 
 def refuse(code: str, message: str) -> HTTPException:
     """Build the 403 for a refused winch action."""
-    return HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail={"detail": message, "code": code},
-    )
+    return api_error(status.HTTP_403_FORBIDDEN, code, message)
 
 
 def _as_utc(moment: datetime) -> datetime:
@@ -58,11 +61,6 @@ def effective_state(qual: QualificationStatus, now: datetime) -> str | None:
     if remaining <= AMBER_WINDOW:
         return "amber"
     return state
-
-
-def is_valid(qual: QualificationStatus, now: datetime) -> bool:
-    """Whether the qualification is green or amber at `now`."""
-    return effective_state(qual, now) in VALID_STATES
 
 
 def _usable(record: QualificationRecord | None, now: datetime) -> QualificationRecord:
