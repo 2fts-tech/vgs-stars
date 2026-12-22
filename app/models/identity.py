@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from app.models.roster import DOCUMENT
+from app.models.unit import Unit
 
 
 class Principal(BaseModel):
@@ -38,3 +39,15 @@ class LinkRequest(BaseModel):
 
     clerk_sub: str = Field(min_length=1)
     person_id: str = Field(min_length=1)
+
+
+class MeResponse(BaseModel):
+    """``GET /me``: who the caller is and their home unit."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    person_id: str
+    name: str
+    is_admin: bool
+    # The registered home unit, whatever modules it uses; None if unregistered
+    unit: Unit | None

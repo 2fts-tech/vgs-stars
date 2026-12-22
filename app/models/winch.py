@@ -32,3 +32,13 @@ class QualificationRecord(BaseModel):
     c003: QualificationStatus = Field(default_factory=QualificationStatus)
     rolling: QualificationStatus = Field(default_factory=QualificationStatus)
     checked_at: datetime
+
+
+class WinchMeResponse(BaseModel):
+    """``GET /winch/me``: the caller's winch qualifications and what they may do."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    qualifications: dict[str, QualificationStatus]
+    checked_at: datetime
+    allowed_actions: list[str]
