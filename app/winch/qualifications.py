@@ -2,19 +2,13 @@
 
 import asyncio
 import logging
-import random
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, time
-from time import monotonic, sleep
 
-import requests
 from fastapi import HTTPException
 from fastapi import status as http_status
 
-from app.config import (
-    WINCH_AUTH_CODES,
-    WINCH_ROLLING_CURRENCY_ID,
-)
+from app.config import WINCH_AUTH_CODES, WINCH_ROLLING_CURRENCY_ID
 from app.models.stars import Auth, Currency
 from app.models.winch import QualificationRecord, QualificationStatus
 from app.services import stars_client
@@ -28,8 +22,6 @@ STARS_BUDGET = 10.0
 # STARS reads get threads of their own, so a slow STARS never holds up the
 # shared pool that sign-in checks use
 STARS_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="stars")
-# Waits before each retry of a STARS read, varied by up to half
-RETRY_WAITS = (0.5, 1.0)
 # Held twice, the better state wins
 STATE_RANK = {"green": 3, "amber": 2, "red": 1, "grey": 0}
 
@@ -88,39 +80,11 @@ def to_record(
     return QualificationRecord(**found, checked_at=checked_at)
 
 
-def _temporary(error: stars_client.StarsAPIError) -> bool:
-    """Whether asking again might work: a lost connection, 429 or 5xx."""
-    cause = error.__cause__
-    if isinstance(cause, requests.HTTPError):
-        code = cause.response.status_code
-        return code == 429 or code >= 500
-    # The second is a connection lost partway through the answer
-    return isinstance(
-        cause, (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
-    )
-
-
-def _with_retries(read, *args, timeout: float, **kwargs):
-    """Call a STARS read, retrying a temporary failure within `timeout` seconds."""
-    deadline = monotonic() + timeout
-    for wait in RETRY_WAITS:
-        try:
-            return read(*args, timeout=timeout, **kwargs)
-        except stars_client.StarsAPIError as error:
-            pause = wait * random.uniform(0.5, 1.5)
-            timeout = deadline - monotonic() - pause
-            if timeout <= 0 or not _temporary(error):
-                raise
-        sleep(pause)
-    return read(*args, timeout=timeout, **kwargs)
-
-
-def fetch(person_id: str, timeout: float) -> QualificationRecord:
+def fetch(person_id: str) -> QualificationRecord:
     """Read a person's winch qualifications from STARS now.
 
     Args:
         person_id: STARS person id.
-        timeout: Seconds each STARS read may take in all, retries included.
 
     Returns:
         Their record, stamped with the time of reading.
@@ -130,22 +94,9 @@ def fetch(person_id: str, timeout: float) -> QualificationRecord:
     """
     # Both at once, so a slow STARS costs one wait rather than two
     with ThreadPoolExecutor(max_workers=2) as pool:
-        auths = pool.submit(
-            _with_retries,
-            stars_client.get_eng_auths_for_user,
-            person_id,
-            timeout=timeout,
-            skip_unreadable=True,
-            failure_level=logging.WARNING,
-        )
+        auths = pool.submit(stars_client.get_eng_auths_for_user, person_id)
         currencies = pool.submit(
-            _with_retries,
-            stars_client.get_currencies,
-            [WINCH_ROLLING_CURRENCY_ID],
-            [person_id],
-            timeout=timeout,
-            skip_unreadable=False,
-            failure_level=logging.WARNING,
+            stars_client.get_currencies, [WINCH_ROLLING_CURRENCY_ID], [person_id]
         )
         try:
             return to_record(
@@ -154,16 +105,14 @@ def fetch(person_id: str, timeout: float) -> QualificationRecord:
                 datetime.now(UTC),
             )
         except (ValueError, TypeError, AttributeError) as e:
-            # A body that isn't JSON or the usual shape, or a currency that
-            # doesn't fit, is a bad answer, so it is refused like an outage
+            # A body that isn't JSON or the usual shape, or an auth that doesn't
+            # fit, is a bad answer, so it is refused like an outage
             raise stars_client.StarsAPIError(f"Unreadable STARS answer: {e}") from e
 
 
 async def check_now(person_id: str) -> QualificationRecord:
     """Read a person's winch qualifications from STARS, or say it can't be reached."""
-    reading = asyncio.get_running_loop().run_in_executor(
-        STARS_POOL, fetch, person_id, STARS_BUDGET
-    )
+    reading = asyncio.get_running_loop().run_in_executor(STARS_POOL, fetch, person_id)
     try:
         return await asyncio.wait_for(reading, STARS_BUDGET)
     except (stars_client.StarsAPIError, TimeoutError) as exc:
