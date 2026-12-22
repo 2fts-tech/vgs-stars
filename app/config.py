@@ -129,6 +129,9 @@ ROSTER_CHECK_GROUPS = (
 )
 # Auths that get a row of their own after the groups
 ROSTER_CHECK_AUTHS = ("C005", "E004")
+# Winch qualifications: engineering auths by mapName code, and the rolling currency
+WINCH_AUTH_CODES = ("C005", "E004", "C003")
+WINCH_ROLLING_CURRENCY_ID = 23271  # Skylaunch Winching
 # Reminders go out for everyone on days whose ordinal divides by this.
 ROSTER_REMINDER_EVERY_DAYS = int(os.environ["ROSTER_REMINDER_EVERY_DAYS"])
 if ROSTER_REMINDER_EVERY_DAYS < 1:

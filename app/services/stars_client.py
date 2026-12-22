@@ -106,11 +106,20 @@ def get_user(user_id: str) -> User:
     return User(**user_data)
 
 
-def get_eng_auths_for_user(person_id: str) -> list[Auth]:
+def get_eng_auths_for_user(
+    person_id: str,
+    timeout: float = 30,
+    skip_unreadable: bool = False,
+    failure_level: int = logging.ERROR,
+) -> list[Auth]:
     """Retrieve engineering authorisations for a person from STARS API.
 
     Args:
         person_id: STARS resource ID (e.g., "R:125129").
+        timeout: Seconds to wait for STARS.
+        skip_unreadable: Leave out, and log, any auth that doesn't fit the
+            model, instead of failing the whole read.
+        failure_level: Log level for a failed request.
 
     Returns:
         List of Auth objects for this person.
@@ -130,15 +139,26 @@ def get_eng_auths_for_user(person_id: str) -> list[Auth]:
     logger.debug("Fetching engineering auths for %s", person_id)
 
     try:
-        response = requests.get(url, params=params, headers=auth_header(), timeout=30)
+        response = requests.get(
+            url, params=params, headers=auth_header(), timeout=timeout
+        )
         response.raise_for_status()
     except requests.RequestException as e:
-        logger.error("Failed to fetch auths for %s: %s", person_id, e)
+        logger.log(failure_level, "Failed to fetch auths for %s: %s", person_id, e)
         raise StarsAPIError(f"Failed to fetch engineering authorisations: {e}") from e
 
     data = response.json()
     auths_data = data.get("data", [])
-    auths = [Auth(**auth) for auth in auths_data]
+    if not skip_unreadable:
+        auths = [Auth(**auth) for auth in auths_data]
+    else:
+        auths = []
+        for auth in auths_data:
+            try:
+                auths.append(Auth(**auth))
+            except ValidationError:
+                # One odd auth should never cost the person their others
+                logger.error("Unusable STARS auth %s for %s", auth.get("id"), person_id)
 
     logger.debug("Retrieved %d auths for %s", len(auths), person_id)
     return auths
@@ -340,13 +360,18 @@ def get_currency_states(
 
 
 def get_currencies(
-    currency_ids: list[int], person_ids: list[str]
+    currency_ids: list[int],
+    person_ids: list[str],
+    timeout: float = 60,
+    failure_level: int = logging.ERROR,
 ) -> dict[str, list[Currency]]:
     """Read each person's standing and expiry on some currencies.
 
     Args:
         currency_ids: STARS currency ids.
         person_ids: STARS resource IDs.
+        timeout: Seconds to wait for each STARS request.
+        failure_level: Log level for a failed request.
 
     Returns:
         Each person's currencies, leaving out any they do not hold.
@@ -355,7 +380,7 @@ def get_currencies(
         StarsAPIError: If a request fails.
     """
     held: dict[str, list[Currency]] = {}
-    for record in _currency_records(person_ids, currency_ids):
+    for record in _currency_records(person_ids, currency_ids, timeout, failure_level):
         for item in record.get("currencies") or []:
             # A state of none means it was never given to them
             if item.get("state") in (None, "none"):
@@ -402,13 +427,18 @@ def get_expiring_currencies(person_ids: list[str]) -> dict[str, list[Currency]]:
 
 
 def _currency_records(
-    person_ids: list[str], currency_ids: list[int] | None = None
+    person_ids: list[str],
+    currency_ids: list[int] | None = None,
+    timeout: float = 60,
+    failure_level: int = logging.ERROR,
 ) -> list[dict[str, Any]]:
     """Read people's currencies from STARS, every currency unless some are named.
 
     Args:
         person_ids: STARS resource IDs.
         currency_ids: STARS currency ids, or None for all of them.
+        timeout: Seconds to wait for each request.
+        failure_level: Log level for a failed request.
 
     Returns:
         One record per person, with their currencies.
@@ -432,11 +462,11 @@ def _currency_records(
                 f"{STARS_URI}/qcc/personnel/currencies",
                 params=params,
                 headers=auth_header(),
-                timeout=60,
+                timeout=timeout,
             )
             response.raise_for_status()
             records.extend(response.json().get("data") or [])
         except (requests.RequestException, ValueError) as e:
-            logger.error("Failed to read currencies from STARS: %s", e)
+            logger.log(failure_level, "Failed to read currencies from STARS: %s", e)
             raise StarsAPIError(f"Failed to read currencies: {e}") from e
     return records
