@@ -139,6 +139,11 @@ class Auth(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
+    @property
+    def code(self) -> str:
+        """The auth's code: the first word of its name, such as C005."""
+        return next(iter(self.map_name.split()), "")
+
 
 class AuthGroup(BaseModel):
     """Grouped authorisations by person with user information.

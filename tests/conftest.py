@@ -36,12 +36,17 @@ os.environ.setdefault("CLOUD_TASKS_DISPATCH_DELAY_SECONDS", "20")
 os.environ.setdefault(
     "CLOUD_TASKS_SIGNIN_QUEUE_PATH", "projects/test/locations/test/queues/signin"
 )
+os.environ.setdefault("CLERK_ISSUER", "https://clerk.test.example.com")
+os.environ.setdefault("CLERK_AUDIENCE", "eagle-test")
+os.environ.setdefault(
+    "CLERK_JWKS_URL", "https://clerk.test.example.com/.well-known/jwks.json"
+)
 # Only used against the Firestore emulator, which needs a project to namespace by.
 os.environ.setdefault("GOOGLE_CLOUD_PROJECT", "vgs-stars-test")
 
 import hashlib  # noqa: E402
 import secrets  # noqa: E402
-from datetime import UTC, datetime, timedelta  # noqa: E402
+from datetime import UTC, date, datetime, timedelta  # noqa: E402
 
 import pytest  # noqa: E402
 import requests  # noqa: E402
@@ -58,6 +63,7 @@ from app.config import (  # noqa: E402
 )
 from app.main import app  # noqa: E402
 from app.models.roster import Role  # noqa: E402
+from app.models.stars import Auth  # noqa: E402
 from app.services import api_keys, database  # noqa: E402
 
 READ_KEY = "test-roster-read-key"
@@ -91,6 +97,38 @@ def _wipe() -> None:
         f"/projects/{os.environ['GOOGLE_CLOUD_PROJECT']}"
         "/databases/(default)/documents",
         timeout=10,
+    )
+
+
+needs_emulator = pytest.mark.skipif(
+    "FIRESTORE_EMULATOR_HOST" not in os.environ,
+    reason="needs the Firestore emulator: gcloud emulators firestore start",
+)
+
+
+@pytest.fixture
+def store():
+    """Reset the emulator and hand back a synchronous client."""
+    _wipe()
+    return firestore.Client()
+
+
+def stars_auth(map_name: str, state: str, expiry: date | None = None) -> Auth:
+    """R:1's engineering auth as STARS returns it."""
+    return Auth.model_validate(
+        {
+            "id": 1,
+            "mapId": 100,
+            "mapName": map_name,
+            "state": "Authorised",
+            "currencyState": state,
+            "mapLevel": "1",
+            "resourceId": "R:1",
+            "resourceName": "J Doe",
+            "orgUnitId": 999,
+            "orgUnit": "999 VGS",
+            "expiry": expiry,
+        }
     )
 
 

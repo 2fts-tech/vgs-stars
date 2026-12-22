@@ -9,7 +9,7 @@ import logging
 import os
 import sys
 from datetime import datetime as dt
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 # -- STARS API -----------------------------------------------------------------
 STARS_URI = os.environ["STARS_URI"]
@@ -47,6 +47,23 @@ CLOUD_TASKS_DISPATCH_DELAY_SECONDS = int(
     os.environ["CLOUD_TASKS_DISPATCH_DELAY_SECONDS"]
 )
 EXPIRY_OPT_OUTS_COLLECTION = "expiry_opt_outs"
+
+# -- Clerk (EAGLE sign-in) ----------------------------------------------------
+# Who may issue EAGLE tokens, e.g. https://clerk.2fts.tech, and the keys they sign with
+CLERK_ISSUER = os.environ["CLERK_ISSUER"]
+# Set by the Clerk JWT template, so a token made for another app is turned away
+CLERK_AUDIENCE = os.environ["CLERK_AUDIENCE"]
+CLERK_JWKS_URL = os.environ["CLERK_JWKS_URL"]
+# Keys and issuer over TLS only, so nobody on the path can swap the keys
+for _name in ("CLERK_ISSUER", "CLERK_JWKS_URL"):
+    if urlparse(os.environ[_name]).scheme != "https":
+        raise ValueError(f"{_name} must be an https URL")
+# Which STARS person each Clerk account is, keyed clerk:{sub}
+IDENTITY_LINKS_COLLECTION = "identity_links"
+
+# -- Units ---------------------------------------------------------------------
+# Squadrons registered for modules such as the winch, keyed by STARS org unit id.
+UNITS_COLLECTION = "units"
 
 # -- Roster --------------------------------------------------------------------
 ROSTER_PEOPLE_COLLECTION = "roster_people"
@@ -116,6 +133,9 @@ ROSTER_CHECK_GROUPS = (
 )
 # Auths that get a row of their own after the groups
 ROSTER_CHECK_AUTHS = ("C005", "E004")
+# Winch qualifications: engineering auths by mapName code, and the rolling currency
+WINCH_AUTH_CODES = ("C005", "E004", "C003")
+WINCH_ROLLING_CURRENCY_ID = 23271  # Skylaunch Winching
 # Reminders go out for everyone on days whose ordinal divides by this.
 ROSTER_REMINDER_EVERY_DAYS = int(os.environ["ROSTER_REMINDER_EVERY_DAYS"])
 if ROSTER_REMINDER_EVERY_DAYS < 1:

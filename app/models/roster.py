@@ -3,11 +3,16 @@
 from datetime import date, datetime
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
 # Generated aliases keep __init__ on the field names, which per-field alias= breaks.
 DOCUMENT = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="allow")
+
+
+def normalise_email(email: str | None) -> str | None:
+    """An address as stored and compared: trimmed and lower case, or None."""
+    return (email or "").strip().lower() or None
 
 
 class Role(str, Enum):
@@ -33,6 +38,12 @@ class RosterPerson(BaseModel):
     role: Role = Role.MEMBER
     # Leavers are kept for their answers; a missing field means active.
     is_active: bool = True
+
+    @field_validator("email")
+    @classmethod
+    def _normalise_email(cls, email: str | None) -> str | None:
+        """Store addresses trimmed and lower case, so EAGLE can match them exactly."""
+        return normalise_email(email)
 
 
 class RosterCode(BaseModel):

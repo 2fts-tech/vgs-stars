@@ -1,0 +1,275 @@
+"""Tests for reading winch qualifications live from STARS."""
+
+# Fixtures shadow their own names by design in pytest.
+# pylint: disable=redefined-outer-name
+
+import asyncio
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+from fastapi import HTTPException
+
+from app.models.stars import Currency
+from app.services import stars_client
+from app.winch import qualifications
+from tests.conftest import stars_auth
+
+CHECKED = datetime(2026, 12, 20, 12, tzinfo=UTC)
+
+
+def rolling(state: str, expiry: date | None = None, currency_id: int = 23271):
+    """A currency as STARS returns it, Skylaunch Winching unless told otherwise."""
+    return Currency(
+        id=currency_id, name="Skylaunch Winching", state=state, expiry=expiry
+    )
+
+
+def midnight(day: date) -> datetime:
+    """How an expiry day is stored."""
+    return datetime(day.year, day.month, day.day, tzinfo=UTC)
+
+
+def test_auths_matched_by_code():
+    """C005, E004 and C003 come from the first word of mapName; others are ignored."""
+    record = qualifications.to_record(
+        [
+            stars_auth("C005 Winch Operator", "green", date(2027, 6, 1)),
+            stars_auth("E004 Winch Instructor", "amber", date(2027, 1, 10)),
+            stars_auth("C003 Winch Examiner", "red", date(2026, 11, 1)),
+            stars_auth("AM001 Something Else", "green", date(2027, 6, 1)),
+        ],
+        [],
+        CHECKED,
+    )
+
+    assert record.c005.state == "green"
+    assert record.c005.expiry == midnight(date(2027, 6, 1))
+    assert record.e004.state == "amber"
+    assert record.c003.state == "red"
+    assert record.rolling.state is None
+    assert record.checked_at == CHECKED
+    assert set(record.model_dump(by_alias=True)) == {
+        "c005",
+        "e004",
+        "c003",
+        "rolling",
+        "checkedAt",
+    }
+
+
+def test_rolling_from_currency_23271():
+    """Rolling currency is Skylaunch Winching; other currencies are ignored."""
+    record = qualifications.to_record(
+        [],
+        [
+            rolling("amber", date(2026, 1, 1), currency_id=20417),
+            rolling("green", date(2027, 1, 31)),
+        ],
+        CHECKED,
+    )
+
+    assert record.rolling.state == "green"
+    assert record.rolling.expiry == midnight(date(2027, 1, 31))
+
+
+def test_none_and_nil_mean_not_held():
+    """STARS's ways of saying "not held" all store as no state."""
+    for state in ("none", "nil", "None", ""):
+        record = qualifications.to_record(
+            [stars_auth("C005 Winch Operator", state)], [rolling(state)], CHECKED
+        )
+        assert record.c005.state is None, state
+        assert record.rolling.state is None, state
+
+    record = qualifications.to_record([], [], CHECKED)
+    assert record.e004.state is None
+    assert record.e004.expiry is None
+
+
+def test_grey_stays_grey():
+    """Grey is kept, lower case, so the rules can refuse it."""
+    record = qualifications.to_record(
+        [stars_auth("C005 Winch Operator", "Grey", date(2027, 6, 1))], [], CHECKED
+    )
+
+    assert record.c005.state == "grey"
+
+
+def test_duplicate_code_best_state_wins():
+    """Held twice, the better state wins, then the later expiry."""
+    record = qualifications.to_record(
+        [
+            stars_auth("C005 Winch Operator", "red", date(2027, 9, 1)),
+            stars_auth("C005 Winch Operator", "green", date(2027, 3, 1)),
+            stars_auth("E004 Winch Instructor", "green", date(2027, 3, 1)),
+            stars_auth("E004 Winch Instructor", "green", date(2027, 8, 1)),
+        ],
+        [],
+        CHECKED,
+    )
+
+    assert record.c005.state == "green"
+    assert record.c005.expiry == midnight(date(2027, 3, 1))
+    assert record.e004.expiry == midnight(date(2027, 8, 1))
+
+
+@pytest.mark.asyncio
+async def test_check_now_asks_stars_for_one_person(mocker):
+    """Both reads are for that person, and rolling asks for 23271 only."""
+    auths = mocker.patch.object(
+        stars_client,
+        "get_eng_auths_for_user",
+        return_value=[stars_auth("C005 Winch Operator", "green", date(2027, 6, 1))],
+    )
+    currencies = mocker.patch.object(
+        stars_client,
+        "get_currencies",
+        return_value={"R:1": [rolling("green", date(2027, 6, 1))]},
+    )
+
+    record = await qualifications.check_now("R:1")
+
+    auths.assert_called_once_with("R:1")
+    currencies.assert_called_once_with([23271], ["R:1"])
+    assert record.c005.state == "green"
+    assert record.rolling.state == "green"
+    assert record.checked_at.tzinfo is not None
+
+
+@pytest.fixture
+def stars_green(mocker):
+    """STARS answering with C005 and rolling green."""
+    mocker.patch.object(
+        stars_client,
+        "get_eng_auths_for_user",
+        return_value=[stars_auth("C005 Winch Operator", "green", date(2027, 6, 1))],
+    )
+    return mocker.patch.object(
+        stars_client,
+        "get_currencies",
+        return_value={"R:1": [rolling("green", date(2027, 6, 1))]},
+    )
+
+
+def stars_http(mocker, auths_body, currencies_body=None):
+    """Answer STARS's auths and currencies URLs with raw JSON bodies.
+
+    A body that is an exception is raised by ``response.json()`` instead.
+    """
+
+    def get(url, **_kwargs):
+        body = auths_body if "/eng/personnel/" in url else currencies_body
+        response = mocker.Mock()
+        if isinstance(body, Exception):
+            response.json.side_effect = body
+        else:
+            response.json.return_value = body or {"data": []}
+        return response
+
+    return mocker.patch.object(stars_client.requests, "get", side_effect=get)
+
+
+def raw_auth(map_name: str, state, expiry="2027-06-01") -> dict:
+    """An engineering auth exactly as STARS sends it."""
+    return {
+        "id": 1,
+        "mapId": 100,
+        "mapName": map_name,
+        "state": "Authorised",
+        "currencyState": state,
+        "mapLevel": "1",
+        "resourceId": "R:1",
+        "resourceName": "J Doe",
+        "orgUnitId": 999,
+        "orgUnit": "999 VGS",
+        "expiry": expiry,
+    }
+
+
+def assert_stars_unavailable(excinfo):
+    """The refusal is a 503 EAGLE can recognise."""
+    assert excinfo.value.status_code == 503
+    assert excinfo.value.detail["code"] == "stars_unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("stars_green")
+async def test_check_now_reads_stars():
+    """A live check returns what STARS says, stamped now."""
+    record = await qualifications.check_now("R:1")
+
+    assert record.c005.state == "green"
+    assert record.rolling.state == "green"
+    assert datetime.now(UTC) - record.checked_at < timedelta(seconds=5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("stars_green")
+async def test_check_now_with_stars_down(mocker):
+    """STARS failing is a 503, never an empty record."""
+    mocker.patch.object(
+        stars_client,
+        "get_eng_auths_for_user",
+        side_effect=stars_client.StarsAPIError("down"),
+    )
+
+    with pytest.raises(HTTPException) as excinfo:
+        await qualifications.check_now("R:1")
+    assert_stars_unavailable(excinfo)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("stars_green")
+async def test_check_now_gives_up_at_the_budget(mocker, monkeypatch):
+    """STARS hanging is a 503 at the budget."""
+    monkeypatch.setattr(qualifications, "STARS_BUDGET", 0.1)
+    mocker.patch.object(
+        stars_client,
+        "get_eng_auths_for_user",
+        side_effect=lambda *_a, **_k: time.sleep(1) or [],
+    )
+
+    started = time.monotonic()
+    with pytest.raises(HTTPException) as excinfo:
+        await qualifications.check_now("R:1")
+    assert time.monotonic() - started < 0.8
+    assert_stars_unavailable(excinfo)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("stars_green")
+async def test_check_now_does_not_wait_on_the_shared_thread_pool(monkeypatch):
+    """Busy shared threads (Clerk key checks use them) don't hold up STARS."""
+    monkeypatch.setattr(qualifications, "STARS_BUDGET", 0.5)
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    pending = asyncio.ensure_future(asyncio.to_thread(time.sleep, 1))
+    await asyncio.sleep(0.05)
+
+    record = await qualifications.check_now("R:1")
+
+    assert record.c005.state == "green"
+    await pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "auths, currencies",
+    [
+        (stars_client.requests.JSONDecodeError("bad", "<html>", 0), None),
+        ({"data": None}, None),
+        ([1], None),
+        ({"data": []}, [1]),
+        ({"data": [raw_auth("AM001 Something Else", None)]}, None),
+    ],
+    ids=["not JSON", "null auths", "auths a list", "currencies a list", "odd auth"],
+)
+async def test_check_now_refuses_an_odd_answer(mocker, auths, currencies):
+    """An answer that can't be read is an outage, never "you hold nothing"."""
+    stars_http(mocker, auths, currencies)
+
+    with pytest.raises(HTTPException) as excinfo:
+        await qualifications.check_now("R:1")
+    assert_stars_unavailable(excinfo)

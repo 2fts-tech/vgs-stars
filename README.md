@@ -88,7 +88,9 @@ gcloud scheduler jobs run roster-sync-people --project=vgs-stars-dev --location=
 ```
 
 It copies everyone in your unit with their rank, initials and instructor
-category, and marks anyone who has left as inactive.
+category, and marks anyone who has left as inactive. It does the same for every squadron registered in `units`; the
+roster still shows only your unit. If one squadron fails, the others still
+sync, and the response lists it under `failedUnits`.
 
 Next, choose who can run the roster. In the Firestore console, open the
 `roster_people` collection and set `role` to `admin` on each of them. Admins
@@ -252,3 +254,11 @@ Scheduled jobs and queued tasks sign in with a Google token from `vgs-stars-api@
    ```
 
 To revoke, remove the user document from `users` or replace the stored hash.
+
+## Registering a Squadron
+
+Squadrons that use a module such as the winch are documents in the `units` collection, keyed by their STARS org unit id, with `name` and `modules`. The roster does not use these; it keeps `STARS_ORG_UNIT_ID`. Every STARS call uses `STARS_API_KEY`, which must be able to read every registered unit. To register a squadron for the winch:
+
+```bash
+poetry run python scripts/units.py --unit-id <STARS org unit id> --name "661 VGS"
+```
