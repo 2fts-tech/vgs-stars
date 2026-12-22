@@ -13,7 +13,7 @@ FAR = NOW + timedelta(days=365)
 
 
 def status(state, expiry=FAR):
-    """A cached qualification status."""
+    """One qualification's status."""
     return QualificationStatus(state=state, expiry=expiry)
 
 
@@ -25,7 +25,7 @@ def assert_refused(excinfo, code):
 
 
 class TestEffectiveState:
-    """Effective state is worked out from the cache on every read."""
+    """Effective state is worked out from the record on every read."""
 
     def test_green_far_from_expiry_stays_green(self):
         """Green far from expiry stays green."""
@@ -101,7 +101,7 @@ class TestEffectiveState:
 
 
 class TestEffectiveQualifications:
-    """A missing or stale cache blocks everything."""
+    """A missing or old record blocks everything."""
 
     def test_record_gives_effective_states(self):
         """Record gives effective states."""
@@ -119,23 +119,21 @@ class TestEffectiveQualifications:
             "rolling": "grey",
         }
 
-    def test_no_cache_is_unavailable(self):
-        """No cache is unavailable."""
+    def test_no_record_is_refused(self):
+        """No record is refused."""
         with pytest.raises(HTTPException) as excinfo:
             policy.effective_qualifications(None, NOW)
-        assert_refused(excinfo, "qualifications_unavailable")
+        assert_refused(excinfo, "sign_on_expired")
 
-    def test_cache_older_than_7_days_is_unavailable(self):
-        """Cache older than 7 days is unavailable."""
-        rec = QualificationRecord(checked_at=NOW - timedelta(days=7, seconds=1))
+    def test_record_lasts_exactly_4_hours(self):
+        """Usable at 4 hours, refused a second later."""
+        rec = QualificationRecord(checked_at=NOW - timedelta(hours=4))
+        assert policy.effective_qualifications(rec, NOW)["c005"] is None
+
+        rec.checked_at = NOW - timedelta(hours=4, seconds=1)
         with pytest.raises(HTTPException) as excinfo:
             policy.effective_qualifications(rec, NOW)
-        assert_refused(excinfo, "qualifications_unavailable")
-
-    def test_cache_6_days_old_is_used(self):
-        """Cache 6 days old is used."""
-        rec = QualificationRecord(checked_at=NOW - timedelta(days=6))
-        assert policy.effective_qualifications(rec, NOW)["c005"] is None
+        assert_refused(excinfo, "sign_on_expired")
 
     def test_record_reads_firestore_camel_case(self):
         """Record reads firestore camel case."""
@@ -146,7 +144,7 @@ class TestEffectiveQualifications:
         assert rec.c005.state == "green"
 
 
-# Qualification states the brief asks every row to cover. "expired" is a cached
+# Qualification states the brief asks every row to cover. "expired" is a recorded
 # green whose expiry has passed; "nil" is a qualification the person doesn't hold.
 VALID = {"green": status("green"), "amber": status("amber")}
 INVALID = {
@@ -158,7 +156,7 @@ INVALID = {
 
 
 def record(**quals):
-    """A fresh cache with rolling currency green unless given."""
+    """A fresh record with rolling currency green unless given."""
     quals.setdefault("rolling", status("green"))
     return QualificationRecord(checked_at=NOW, **quals)
 
@@ -211,7 +209,7 @@ ROW_IDS = [f"{check.__name__}-{qual}-{len(also)}" for check, also, qual, _ in RO
 
 
 def held(also, qual, value, **extra):
-    """A fresh cache with `also` green and `qual` set to `value`."""
+    """A fresh record with `also` green and `qual` set to `value`."""
     return record(**{name: status("green") for name in also}, **{qual: value}, **extra)
 
 
@@ -251,20 +249,20 @@ class TestActionRows:
         assert check(rec, NOW) is None
 
     @pytest.mark.parametrize("check, _also, _qual, _code", ROWS, ids=ROW_IDS)
-    def test_refused_with_no_cache(self, check, _also, _qual, _code):
-        """No cache at all is refused."""
+    def test_refused_with_no_record(self, check, _also, _qual, _code):
+        """No record at all is refused."""
         with pytest.raises(HTTPException) as excinfo:
             check(None, NOW)
-        assert_refused(excinfo, "qualifications_unavailable")
+        assert_refused(excinfo, "sign_on_expired")
 
     @pytest.mark.parametrize("check, also, qual, _code", ROWS, ids=ROW_IDS)
-    def test_refused_with_stale_cache(self, check, also, qual, _code):
-        """A cache over 7 days old counts as no cache."""
+    def test_refused_with_old_record(self, check, also, qual, _code):
+        """A record over 4 hours old counts as no record."""
         rec = held(also, qual, status("green"))
-        rec.checked_at = NOW - timedelta(days=8)
+        rec.checked_at = NOW - timedelta(hours=4, seconds=1)
         with pytest.raises(HTTPException) as excinfo:
             check(rec, NOW)
-        assert_refused(excinfo, "qualifications_unavailable")
+        assert_refused(excinfo, "sign_on_expired")
 
 
 INSTRUCTOR_ONLY = record(e004=status("green"), c003=status("green"))
@@ -315,12 +313,12 @@ class TestInstructorQuals:
 
 
 def repair(worker=None, supervisor=None, worker_id="w1", supervisor_id="s1"):
-    """Check a repair with the given worker and supervisor caches."""
+    """Check a repair with the given worker and supervisor records."""
     return policy.check_repair(worker_id, worker, supervisor_id, supervisor, NOW)
 
 
 def c005(state):
-    """A cache holding C005 in the given state and no rolling currency."""
+    """A record holding C005 in the given state and no rolling currency."""
     qual = VALID.get(state) or INVALID[state]
     return QualificationRecord(checked_at=NOW, c005=qual)
 
@@ -357,10 +355,10 @@ class TestRepair:
         assert_refused(excinfo, "repair_worker_unqualified")
 
     @pytest.mark.parametrize("qual", ["e004", "c003"])
-    @pytest.mark.parametrize("state", [*INVALID, "no cache"])
+    @pytest.mark.parametrize("state", [*INVALID, "no record"])
     def test_trainee_worker_allowed_under_instructor(self, qual, state):
         """A trainee with no quals may work under a C005 instructor supervisor."""
-        worker = None if state == "no cache" else c005(state)
+        worker = None if state == "no record" else c005(state)
         instructor = QualificationRecord(
             checked_at=NOW, c005=status("green"), **{qual: status("amber")}
         )
@@ -387,11 +385,11 @@ class TestRepair:
         [(None, c005("green")), (c005("green"), None)],
         ids=["worker", "supervisor"],
     )
-    def test_no_cache_is_unavailable(self, worker, supervisor):
-        """No cache is unavailable."""
+    def test_no_record_is_refused(self, worker, supervisor):
+        """No record is refused."""
         with pytest.raises(HTTPException) as excinfo:
             repair(worker, supervisor)
-        assert_refused(excinfo, "qualifications_unavailable")
+        assert_refused(excinfo, "sign_on_expired")
 
 
 A = policy.Action
@@ -429,6 +427,6 @@ class TestAllowedActions:
         """Nothing held."""
         assert policy.allowed_actions(record(), NOW) == set()
 
-    def test_no_cache_allows_nothing(self):
-        """No cache allows nothing."""
+    def test_no_record_allows_nothing(self):
+        """No record allows nothing."""
         assert policy.allowed_actions(None, NOW) == set()

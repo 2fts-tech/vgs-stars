@@ -10,7 +10,7 @@ DOCUMENT = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="al
 
 
 class QualificationStatus(BaseModel):
-    """One cached STARS qualification: its state and when it runs out."""
+    """One STARS qualification: its state and when it runs out."""
 
     model_config = DOCUMENT
 
@@ -20,7 +20,10 @@ class QualificationStatus(BaseModel):
 
 
 class QualificationRecord(BaseModel):
-    """The `qualifications/{personId}` document: a person's cached winch quals."""
+    """A person's winch qualifications as STARS gave them.
+
+    Saved only on a winch's current sign-on.
+    """
 
     model_config = DOCUMENT
 
@@ -29,3 +32,13 @@ class QualificationRecord(BaseModel):
     c003: QualificationStatus = Field(default_factory=QualificationStatus)
     rolling: QualificationStatus = Field(default_factory=QualificationStatus)
     checked_at: datetime
+
+
+class WinchMeResponse(BaseModel):
+    """``GET /winch/me``: the caller's winch qualifications and what they may do."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    qualifications: dict[str, QualificationStatus]
+    checked_at: datetime
+    allowed_actions: list[str]
