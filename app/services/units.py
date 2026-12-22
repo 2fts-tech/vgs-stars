@@ -16,12 +16,12 @@ from app.services import database
 logger = logging.getLogger(__name__)
 
 
-async def get_unit(unit_id: str, module: str | None = "winch") -> Unit | None:
+async def get_unit(unit_id: str, module: str = "winch") -> Unit | None:
     """Read a registered squadron, if it uses a module.
 
     Args:
         unit_id: STARS org unit id.
-        module: The module the caller needs switched on, or None for any.
+        module: The module the caller needs switched on.
 
     Returns:
         The unit, or None when it is not registered or the module is off.
@@ -35,7 +35,7 @@ async def get_unit(unit_id: str, module: str | None = "winch") -> Unit | None:
         # An error so the alert fires; a hand-edited unit is refused, not a crash
         logger.error("Unusable unit document %s: %s", unit_id, e)
         return None
-    if module is not None and not unit.has_module(module):
+    if not unit.has_module(module):
         logger.info("Unit %s does not use the %s module", unit_id, module)
         return None
     return unit

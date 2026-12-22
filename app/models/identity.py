@@ -49,5 +49,5 @@ class MeResponse(BaseModel):
     person_id: str
     name: str
     is_admin: bool
-    # The registered home unit, whatever modules it uses; None if unregistered
+    # The home unit; None if it isn't registered for the winch
     unit: Unit | None

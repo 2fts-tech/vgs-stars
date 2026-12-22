@@ -17,11 +17,11 @@ async def get_me(principal: Principal = Depends(require_principal)) -> MeRespons
         principal: The signed-in caller.
 
     Returns:
-        The caller, with their unit as registered, or None if it isn't.
+        The caller, with their unit, or None if it doesn't use the winch.
     """
     return MeResponse(
         person_id=principal.person_id,
         name=principal.name,
         is_admin=principal.is_admin,
-        unit=await units.get_unit(principal.home_unit_id, module=None),
+        unit=await units.get_unit(principal.home_unit_id),
     )

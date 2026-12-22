@@ -109,16 +109,12 @@ def test_me_is_the_person_and_unit_only(client, stars):
 
 @needs_emulator
 @pytest.mark.usefixtures("stars")
-def test_me_unit_is_any_registered_unit(client, store):
-    """A unit without the winch is still returned; an unregistered one is null."""
+def test_me_unit_needs_the_winch(client, store):
+    """A unit without the winch, or not registered at all, is null."""
     store.collection(UNITS_COLLECTION).document("999").set(
         {"name": "999 VGS", "modules": []}
     )
-    assert client.get("/me").json()["unit"] == {
-        "unitId": "999",
-        "name": "999 VGS",
-        "modules": [],
-    }
+    assert client.get("/me").json()["unit"] is None
 
     store.collection(UNITS_COLLECTION).document("999").delete()
     assert client.get("/me").json()["unit"] is None
