@@ -1,4 +1,4 @@
-"""Who may do what on the winch, from their cached STARS qualifications.
+"""Who may do what on the winch, from their STARS qualifications.
 
 Pure functions: no Firestore and no HTTP. Each refusal is a 403 whose detail
 carries a readable message and a stable code that EAGLE can branch on.
@@ -15,7 +15,8 @@ from app.models.winch import QualificationRecord, QualificationStatus
 
 AMBER_WINDOW = timedelta(days=30)
 SQUADRON_TZ = ZoneInfo("Europe/London")
-MAX_CACHE_AGE = timedelta(days=7)
+# A sign-on's qualifications last this long: the DHO limit is 4 hours' operating
+SIGN_ON_LASTS = timedelta(hours=4)
 VALID_STATES = frozenset({"green", "amber"})
 QUALIFICATIONS = ("c005", "e004", "c003", "rolling")
 
@@ -41,7 +42,7 @@ def _london_date(moment: datetime) -> date:
 
 
 def effective_state(qual: QualificationStatus, now: datetime) -> str | None:
-    """The cached state, re-checked against its expiry at `now`.
+    """The recorded state, re-checked against its expiry at `now`.
 
     STARS expiries are calendar dates, valid through their last day, as the
     roster reminders treat them. Days are Europe/London dates.
@@ -66,11 +67,10 @@ def is_valid(qual: QualificationStatus, now: datetime) -> bool:
 
 def _usable(record: QualificationRecord | None, now: datetime) -> QualificationRecord:
     """The record, unless it is missing or too old to trust."""
-    if record is None or _as_utc(now) - _as_utc(record.checked_at) > MAX_CACHE_AGE:
+    if record is None or _as_utc(now) - _as_utc(record.checked_at) > SIGN_ON_LASTS:
         raise refuse(
-            "qualifications_unavailable",
-            "Your STARS qualifications can't be checked right now. "
-            "Try again once STARS is back.",
+            "sign_on_expired",
+            "Your winch sign-on has run out. Sign on again to carry on.",
         )
     return record
 
@@ -78,7 +78,7 @@ def _usable(record: QualificationRecord | None, now: datetime) -> QualificationR
 def effective_qualifications(
     record: QualificationRecord | None, now: datetime
 ) -> dict[str, str | None]:
-    """Effective state of each winch qualification, or 403 if there's no cache."""
+    """Effective state of each winch qualification, or 403 without a usable record."""
     record = _usable(record, now)
     return {
         name: effective_state(getattr(record, name), now) for name in QUALIFICATIONS
@@ -91,7 +91,7 @@ class Action(str, Enum):
     DAILY_INSPECTION = "daily_inspection"
     SIGN_ON = "sign_on"
     SIGN_ON_WITH_TRAINEE = "sign_on_with_trainee"
-    LAUNCH = "launch"  # also burns and corrections
+    LAUNCH = "launch"  # also burns
     CABLE_CHECK = "cable_check"
     FINISH = "finish"
     REPAIR = "repair"  # as the worker or the supervisor
@@ -182,7 +182,7 @@ def check_sign_on(
 def check_launch(
     record: QualificationRecord | None, now: datetime, *, for_trainee: bool = False
 ):
-    """Recording a launch, burn or correction.
+    """Recording a launch or burn.
 
     `record` is the sign-on holder's. Under their own number they need C005;
     under their trainee's number they need E004 or C003.
@@ -260,7 +260,7 @@ _CHECKS = {
 
 
 def allowed_actions(record: QualificationRecord | None, now: datetime) -> set[Action]:
-    """Every action the person may take now; empty if their cache is unusable."""
+    """Every action the person may take now; empty if their record is unusable."""
     allowed = set()
     for action, check in _CHECKS.items():
         try:
