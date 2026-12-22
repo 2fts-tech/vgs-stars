@@ -133,7 +133,8 @@ def test_duplicate_code_best_state_wins():
     assert record.e004.expiry == midnight(date(2027, 8, 1))
 
 
-def test_fetch_asks_stars_for_one_person(mocker):
+@pytest.mark.asyncio
+async def test_check_now_asks_stars_for_one_person(mocker):
     """Both reads are for that person, and rolling asks for 23271 only."""
     auths = mocker.patch.object(
         stars_client,
@@ -146,7 +147,7 @@ def test_fetch_asks_stars_for_one_person(mocker):
         return_value={"R:1": [rolling("green", date(2027, 6, 1))]},
     )
 
-    record = qualifications.fetch("R:1")
+    record = await qualifications.check_now("R:1")
 
     auths.assert_called_once_with("R:1")
     currencies.assert_called_once_with([23271], ["R:1"])
@@ -203,14 +204,6 @@ def raw_auth(map_name: str, state, expiry="2027-06-01") -> dict:
         "orgUnit": "999 VGS",
         "expiry": expiry,
     }
-
-
-def test_fetch_unreadable_answer_is_stars_error(mocker):
-    """A body that isn't JSON counts as STARS being down."""
-    stars_http(mocker, stars_client.requests.JSONDecodeError("bad", "<html>", 0))
-
-    with pytest.raises(stars_client.StarsAPIError):
-        qualifications.fetch("R:1")
 
 
 def assert_stars_unavailable(excinfo):
@@ -283,12 +276,13 @@ async def test_check_now_does_not_wait_on_the_shared_thread_pool(monkeypatch):
 @pytest.mark.parametrize(
     "auths, currencies",
     [
+        (stars_client.requests.JSONDecodeError("bad", "<html>", 0), None),
         ({"data": None}, None),
         ([1], None),
         ({"data": []}, [1]),
         ({"data": [raw_auth("AM001 Something Else", None)]}, None),
     ],
-    ids=["null auths", "auths not an object", "currencies not an object", "odd auth"],
+    ids=["not JSON", "null auths", "auths a list", "currencies a list", "odd auth"],
 )
 async def test_check_now_refuses_an_odd_answer(mocker, auths, currencies):
     """An answer that can't be read is an outage, never "you hold nothing"."""

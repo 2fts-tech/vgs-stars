@@ -5,8 +5,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, time
 
-from fastapi import HTTPException
-from fastapi import status as http_status
+from fastapi import HTTPException, status
 
 from app.config import WINCH_AUTH_CODES, WINCH_ROLLING_CURRENCY_ID
 from app.models.stars import Auth, Currency
@@ -19,30 +18,10 @@ logger = logging.getLogger(__name__)
 NOT_HELD = frozenset({"", "none", "nil"})
 # Seconds STARS gets to answer before the caller is told it is down
 STARS_BUDGET = 10.0
-# STARS reads get threads of their own, so a slow STARS never holds up the
-# shared pool that sign-in checks use
+# Threads of their own, so a slow STARS never holds up sign-in checks
 STARS_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="stars")
 # Held twice, the better state wins
 STATE_RANK = {"green": 3, "amber": 2, "red": 1, "grey": 0}
-
-
-def _status(state: str | None, expiry: date | None) -> QualificationStatus:
-    """One qualification as stored: lower case state, expiry as a UTC midnight."""
-    state = (state or "").strip().lower()
-    if state in NOT_HELD:
-        return QualificationStatus()
-    # Firestore holds datetimes, not dates; midnight UTC is the same London day
-    stored = datetime.combine(expiry, time(), UTC) if expiry else None
-    return QualificationStatus(state=state, expiry=stored)
-
-
-def _better(first: QualificationStatus, second: QualificationStatus) -> bool:
-    """Whether `first` beats `second`: a better state, then a later expiry."""
-    floor = datetime.min.replace(tzinfo=UTC)
-    return (STATE_RANK.get(first.state, -1), first.expiry or floor) > (
-        STATE_RANK.get(second.state, -1),
-        second.expiry or floor,
-    )
 
 
 def to_record(
@@ -58,30 +37,31 @@ def to_record(
     Returns:
         The record, with anything not held as no state.
     """
-    found: dict[str, QualificationStatus] = {}
-    for item in auths:
-        code = next(iter(item.map_name.split()), "")
-        if code not in WINCH_AUTH_CODES:
-            continue
-        status = _status(item.currency_state, item.expiry)
-        name = code.lower()
-        if status.state is not None and (
-            name not in found or _better(status, found[name])
-        ):
-            found[name] = status
-    for item in currencies:
-        if item.id != WINCH_ROLLING_CURRENCY_ID:
-            continue
-        status = _status(item.state, item.expiry)
-        if status.state is not None and (
-            "rolling" not in found or _better(status, found["rolling"])
-        ):
-            found["rolling"] = status
-    return QualificationRecord(**found, checked_at=checked_at)
+    # An auth's code is the first word of its name, such as "C005 Winch Operator"
+    found = [
+        (code.lower(), item.currency_state.lower(), item.expiry)
+        for item in auths
+        if (code := item.map_name.partition(" ")[0]) in WINCH_AUTH_CODES
+    ]
+    found += [
+        ("rolling", item.state.lower(), item.expiry)
+        for item in currencies
+        if item.id == WINCH_ROLLING_CURRENCY_ID
+    ]
+    # Best last, so if one is held twice the better state, then later expiry, wins
+    found.sort(key=lambda item: (STATE_RANK.get(item[1], -1), item[2] or date.min))
+
+    record = QualificationRecord(checked_at=checked_at)
+    for name, state, expiry in found:
+        if state not in NOT_HELD:
+            # Firestore holds datetimes, not dates; midnight UTC is the same London day
+            stored = datetime.combine(expiry, time(), UTC) if expiry else None
+            setattr(record, name, QualificationStatus(state=state, expiry=stored))
+    return record
 
 
-def fetch(person_id: str) -> QualificationRecord:
-    """Read a person's winch qualifications from STARS now.
+async def check_now(person_id: str) -> QualificationRecord:
+    """Read a person's winch qualifications from STARS now, saving nothing.
 
     Args:
         person_id: STARS person id.
@@ -90,35 +70,35 @@ def fetch(person_id: str) -> QualificationRecord:
         Their record, stamped with the time of reading.
 
     Raises:
-        StarsAPIError: If STARS can't be read.
+        HTTPException: 503 ``stars_unavailable`` if STARS fails, takes too long
+            or sends something unreadable.
     """
-    # Both at once, so a slow STARS costs one wait rather than two
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        auths = pool.submit(stars_client.get_eng_auths_for_user, person_id)
-        currencies = pool.submit(
-            stars_client.get_currencies, [WINCH_ROLLING_CURRENCY_ID], [person_id]
-        )
-        try:
-            return to_record(
-                auths.result(),
-                currencies.result().get(person_id, []),
-                datetime.now(UTC),
-            )
-        except (ValueError, TypeError, AttributeError) as e:
-            # A body that isn't JSON or the usual shape, or an auth that doesn't
-            # fit, is a bad answer, so it is refused like an outage
-            raise stars_client.StarsAPIError(f"Unreadable STARS answer: {e}") from e
-
-
-async def check_now(person_id: str) -> QualificationRecord:
-    """Read a person's winch qualifications from STARS, or say it can't be reached."""
-    reading = asyncio.get_running_loop().run_in_executor(STARS_POOL, fetch, person_id)
+    loop = asyncio.get_running_loop()
     try:
-        return await asyncio.wait_for(reading, STARS_BUDGET)
-    except (stars_client.StarsAPIError, TimeoutError) as exc:
+        async with asyncio.timeout(STARS_BUDGET):
+            auths, currencies = await asyncio.gather(
+                loop.run_in_executor(
+                    STARS_POOL, stars_client.get_eng_auths_for_user, person_id
+                ),
+                loop.run_in_executor(
+                    STARS_POOL,
+                    stars_client.get_currencies,
+                    [WINCH_ROLLING_CURRENCY_ID],
+                    [person_id],
+                ),
+            )
+        return to_record(auths, currencies.get(person_id, []), datetime.now(UTC))
+    except (
+        stars_client.StarsAPIError,
+        TimeoutError,
+        # An answer that isn't JSON, or isn't the usual shape
+        ValueError,
+        TypeError,
+        AttributeError,
+    ) as exc:
         logger.error("STARS check failed for %s: %s", person_id, type(exc).__name__)
         raise HTTPException(
-            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={
                 "detail": "STARS can't be reached right now, "
                 "so your qualifications can't be checked.",
