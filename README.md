@@ -118,8 +118,6 @@ vars. It runs after every deploy, and by hand with:
 export E2E_BASE_URL="$(gcloud run services describe vgs-stars-api \
   --project vgs-stars-dev --region europe-west2 --format 'value(status.url)')"
 export E2E_ROSTER_KEY=...          # a key scoped roster:read
-export STARS_ORG_UNIT_ID=...       # same value as the deployed service
-export GOOGLE_CLOUD_PROJECT=vgs-stars-dev
 poetry run pytest tests/test_e2e.py -v
 ```
 
