@@ -23,10 +23,6 @@ from app.models.roster import (
 from app.services import database, roster_months
 
 
-class PendingExists(Exception):
-    """The date already has a change waiting for an admin."""
-
-
 class ReasonRequired(Exception):
     """A change after the freeze was asked for without saying why."""
 
@@ -151,7 +147,8 @@ async def save(
 
     A change of answer that needs approval becomes a pending change. A blank
     being filled, or only the comment or check-by date changing, lands straight
-    away. A write that lands closes any pending change on that date as superseded.
+    away. Any save closes a change already waiting on that date as superseded, so
+    a user saving their original answer again cancels their own request.
 
     Args:
         month: Year and month, as 2026-11.
@@ -166,7 +163,6 @@ async def save(
         The change to email someone about, if any, and whether the answer was saved.
 
     Raises:
-        PendingExists: If approval is needed and a change is already waiting.
         ReasonRequired: If a pending change would carry no comment.
         CheckByOutOfRange: If a new check-by date is not from tomorrow to the day
             before.
@@ -225,9 +221,20 @@ async def save(
         ):
             raise CheckByOutOfRange
 
+        # The newest save wins so an older request steps aside
+        if pending:
+            transaction.update(
+                changes.document(pending.change_id),
+                {
+                    "state": ChangeState.SUPERSEDED.value,
+                    "decidedBy": entry.updated_by,
+                    "decidedByName": entry.updated_by_name,
+                    "decidedAt": entry.updated_at.isoformat(),
+                    "expireAt": expire_at,
+                },
+            )
+
         if needs_approval:
-            if pending:
-                raise PendingExists
             # AM to PM is a change of answer too, so the part is compared.
             answer = (entry.status, entry.part)
             if current and (current.status, current.part) != answer:
@@ -261,25 +268,18 @@ async def save(
                 )
                 return change_ref.id, False
 
-        # Saving the same answer again changes nothing, so nothing is saved.
+        # Saving the same answer again leaves it alone and only drops any request
         if (
-            not pending
+            (needs_approval or not pending)
             and current
             and (current.status, current.part, current.comment, current.check_by)
             == (entry.status, entry.part, entry.comment, entry.check_by)
         ):
+            if pending:
+                transaction.set(
+                    ref, {"pending": {day: firestore.DELETE_FIELD}}, merge=True
+                )
             return None, True
-        if pending:
-            transaction.update(
-                changes.document(pending.change_id),
-                {
-                    "state": ChangeState.SUPERSEDED.value,
-                    "decidedBy": entry.updated_by,
-                    "decidedByName": entry.updated_by_name,
-                    "decidedAt": entry.updated_at.isoformat(),
-                    "expireAt": expire_at,
-                },
-            )
         _write_entry(transaction, month, person_id, day, entry)
         before = (current.status, current.part) if current else None
         changed = before != (entry.status, entry.part)

@@ -165,7 +165,7 @@ class RosterAvailability(BaseModel):
     entries: dict[str, RosterEntry] = Field(
         default_factory=dict, description="Keyed by ISO date"
     )
-    # Kept beside the answers so the grid and the 409 check need no query.
+    # Kept beside the answers so the grid never has to go looking
     pending: dict[str, RosterPending] = Field(
         default_factory=dict, description="Keyed by ISO date"
     )

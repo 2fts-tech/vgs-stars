@@ -766,9 +766,9 @@ async def set_availability(
 
     Raises:
         HTTPException: 400 for a date on no month or course, 404 if the person
-            is unknown or has left, 403 if the caller may not do this, 409 if the
-            date already has a pending change, 422 if a change after the freeze
-            gives no reason or the check-by date is out of range.
+            is unknown or has left, 403 if the caller may not do this, 422 if a
+            change after the freeze gives no reason or the check-by date is out
+            of range.
     """
     lock = (await roster_courses.lock_dates([day])).get(day)
     if lock is None:
@@ -822,11 +822,6 @@ async def set_availability(
                     "type": "value_error",
                 }
             ],
-        ) from e
-    except roster_availability.PendingExists as e:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"{day.isoformat()} already has a change waiting for an admin",
         ) from e
     except roster_availability.ReasonRequired as e:
         raise HTTPException(

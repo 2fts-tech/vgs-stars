@@ -519,8 +519,56 @@ def test_changing_a_frozen_answer_waits_for_an_admin(client, admin_auth, member_
     assert (pending["fromStatus"], pending["toStatus"]) == ("Y", "N")
     assert pending["name"] == MEMBER_NAME
 
+
+@pytest.mark.usefixtures("frozen_month")
+def test_a_waiting_change_can_be_swapped(
+    client, admin_auth, member_auth, queued, mocker
+):
+    """A slip is fixed without an admin, who is only emailed the newest request."""
+    batch = mocker.patch.object(resend.Batch, "send", return_value={"data": []})
+    old = _request_change(client, admin_auth, member_auth)
     again = _set(client, member_auth, MEMBER_ID, SATURDAY, "TBC", comment="Maybe")
-    assert again.status_code == 409
+    assert again.json()["applied"] is False
+
+    row = _row(client, MEMBER_ID)
+    assert row["entries"][SATURDAY]["status"] == "Y"
+    assert row["pending"][SATURDAY]["toStatus"] == "TBC"
+    assert [c["changeId"] for c in _changes(client, "superseded")] == [old]
+    [pending] = _changes(client, "pending")
+    assert pending["changeId"] == again.json()["changeId"]
+    # Too late to say yes to the old one
+    url = f"/roster/changes/{old}/approve"
+    assert client.post(url, headers=admin_auth).status_code == 409
+
+    url, jobs = "/roster/tasks/send-changes", {"X-API-Key": JOBS_KEY}
+    for body in [body for to, body in queued if to.endswith(url)]:
+        assert client.post(url, json=body, headers=jobs).status_code == 204
+    [(emails, _)] = [call.args for call in batch.call_args_list]
+    assert "Y to TBC" in emails[0]["text"] and "Y to N" not in emails[0]["text"]
+
+
+@pytest.mark.usefixtures("frozen_month")
+@pytest.mark.parametrize("comment", [None, "Sorry"])
+def test_saving_the_original_answer_cancels_a_waiting_change(
+    client, admin_auth, member_auth, queued, mocker, comment
+):
+    """Going back to what was published needs no admin and sends no email."""
+    batch = mocker.patch.object(resend.Batch, "send", return_value={"data": []})
+    change_id = _request_change(client, admin_auth, member_auth)
+    before = _row(client, MEMBER_ID)["entries"][SATURDAY]
+    response = _set(client, member_auth, MEMBER_ID, SATURDAY, "Y", comment=comment)
+    assert response.json() == {"applied": True}
+
+    row = _row(client, MEMBER_ID)
+    assert row["pending"] == {}
+    # A plain cancel leaves no trace for an admin to chase
+    assert (row["entries"][SATURDAY] == before) is (comment is None)
+    assert [c["changeId"] for c in _changes(client, "superseded")] == [change_id]
+
+    url, jobs = "/roster/tasks/send-changes", {"X-API-Key": JOBS_KEY}
+    [body] = [body for to, body in queued if to.endswith(url)]
+    assert client.post(url, json=body, headers=jobs).status_code == 204
+    batch.assert_not_called()
 
 
 @pytest.mark.usefixtures("frozen_month")
