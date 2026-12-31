@@ -55,6 +55,7 @@ jobs:
             --region "$REGION" \
             --platform managed \
             --service-account vgs-stars-api@vgs-stars-dev.iam.gserviceaccount.com \
+            --build-service-account projects/vgs-stars-dev/serviceAccounts/vgs-stars-build@vgs-stars-dev.iam.gserviceaccount.com \
             --memory 512Mi \
             --cpu 1 \
             --timeout 300 \
@@ -69,13 +70,10 @@ jobs:
           gcloud run services update-traffic "$SERVICE" \
             --project "$PROJECT_ID" --region "$REGION" --to-latest
 
-      # Proves the new revision works against real Firestore, keys and Resend.
+      # Checks the new version works with the real database and keys
       - name: End-to-end
         env:
           E2E_ROSTER_KEY: ${{ secrets.E2E_ROSTER_KEY }}
-          STARS_ORG_UNIT_ID: ${{ secrets.STARS_ORG_UNIT_ID }}
-          # conftest.py defaults this to the test project, so it must be explicit.
-          GOOGLE_CLOUD_PROJECT: ${{ env.PROJECT_ID }}
         run: |
           URL="$(gcloud run services describe "$SERVICE" \
             --project "$PROJECT_ID" --region "$REGION" \
