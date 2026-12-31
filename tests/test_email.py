@@ -141,10 +141,10 @@ def test_week_email_names_the_dates_and_keeps_reasons_on_one_line():
     assert "\nOpen the roster: x" not in email["text"]
 
 
-def test_unsubscribe_url_uses_service_root():
-    """The link hangs off the service root, not the Cloud Tasks path."""
-    assert email_service.build_unsubscribe_url("abc123").endswith("/unsubscribe/abc123")
-    assert "send_notification" not in email_service.build_unsubscribe_url("abc123")
+def test_unsubscribe_url_goes_to_the_dashboard():
+    """Nobody can open this service so the link has to go to the dashboard."""
+    url = email_service.build_unsubscribe_url("abc123")
+    assert url == "https://roster.example.com/unsubscribe/abc123"
 
 
 @pytest.mark.asyncio

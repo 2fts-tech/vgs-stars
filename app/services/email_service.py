@@ -16,7 +16,6 @@ from urllib.parse import urljoin
 import resend
 
 from app.config import (
-    CLOUD_TASKS_TARGET_URL,
     EMAIL_FROM,
     RESEND_API_KEY,
     ROSTER_CODE_TTL_MINUTES,
@@ -79,10 +78,10 @@ def build_unsubscribe_url(batch_id: str) -> str:
         batch_id: Notification batch ID, used as the unguessable token.
 
     Returns:
-        Absolute URL to the unsubscribe endpoint.
+        Absolute URL to the dashboard's unsubscribe page.
     """
-    # Cloud Tasks calls this same service, so its target URL gives us our own base.
-    return urljoin(CLOUD_TASKS_TARGET_URL, f"/unsubscribe/{batch_id}")
+    # People can open the dashboard but they cannot open this service
+    return urljoin(ROSTER_URL, f"/unsubscribe/{batch_id}")
 
 
 def render_email_template(
