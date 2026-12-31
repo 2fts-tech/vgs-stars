@@ -216,7 +216,7 @@ Daily, kept 4 weeks in europe-west2. Set up once:
 
 ```bash
 gcloud firestore backups schedules create --project=vgs-stars-dev --database='(default)' --recurrence=daily --retention=4w
-gcloud firestore databases update --project=vgs-stars-dev --database='(default)' --delete-protection
+gcloud firestore databases update --project=vgs-stars-dev --database='(default)' --delete-protection --enable-pitr
 ```
 
 To restore, take an ID from:
