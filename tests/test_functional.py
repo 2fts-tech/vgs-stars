@@ -41,6 +41,12 @@ def test_every_roster_route_needs_a_key(test_client):
         assert response.json() == {"detail": "API key required"}, (method, path)
 
 
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+def test_the_docs_are_off(test_client, path):
+    """Nobody gets a list of what the API can do."""
+    assert test_client.get(path).status_code == 404
+
+
 @pytest.mark.asyncio
 async def test_health_check(test_client):
     """Test the basic health check endpoint."""

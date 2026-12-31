@@ -82,6 +82,8 @@ app = FastAPI(
     ),
     version="0.1.0",
     lifespan=lifespan,
+    # Turns off the help pages that list everything this service can do
+    openapi_url=None,
 )
 
 
@@ -173,7 +175,6 @@ async def root(_: dict = Depends(require_scope(SCOPE_STARS))):
             "roster_changes": "GET /roster/changes",
             "roster_approve": "POST /roster/changes/{change_id}/approve",
             "roster_reject": "POST /roster/changes/{change_id}/reject",
-            "docs": "/docs",
         },
     }
 
