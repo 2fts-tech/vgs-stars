@@ -1,7 +1,7 @@
 """End-to-end tests against a deployed service, skipped unless it is configured.
 
 Run with:
-    E2E_BASE_URL=https://... E2E_ROSTER_KEY=... \
+    E2E_BASE_URL=https://... E2E_TOKEN="$(gcloud auth print-identity-token)" \
         poetry run pytest tests/test_e2e.py
 
 Everything goes through the API, so a run needs no database access.
@@ -14,8 +14,8 @@ import pytest
 import requests
 
 BASE_URL = os.environ.get("E2E_BASE_URL", "").rstrip("/")
-ROSTER_KEY = os.environ.get("E2E_ROSTER_KEY", "")
-HEADERS = {"X-API-Key": ROSTER_KEY}
+TOKEN = os.environ.get("E2E_TOKEN", "")
+HEADERS = {"X-Serverless-Authorization": f"Bearer {TOKEN}"}
 # Cloud Run scales to zero, so the first call of a run pays a cold start.
 TIMEOUT = 30
 
@@ -24,8 +24,8 @@ PERSON_ID = f"test-roster-{time.strftime('%M')}"
 MONTH = "2099-01"
 
 pytestmark = pytest.mark.skipif(
-    not (BASE_URL and ROSTER_KEY),
-    reason="needs E2E_BASE_URL and E2E_ROSTER_KEY for a deployed service",
+    not (BASE_URL and TOKEN),
+    reason="needs E2E_BASE_URL and E2E_TOKEN for a deployed service",
 )
 
 
@@ -56,18 +56,23 @@ def _get(path: str, **kwargs) -> requests.Response:
 
 def test_ready():
     """The revision boots and reaches real Firestore with real credentials."""
-    response = _get("/health/ready")
+    response = _get("/health/ready", headers=HEADERS)
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "ready"
 
 
-def test_people_needs_a_key():
-    """The roster is not readable without a key."""
-    assert _get("/roster/people").status_code == 401
+def test_strangers_are_turned_away():
+    """Google refuses anyone we have not invited."""
+    assert _get("/health").status_code == 403
+
+
+def test_invited_callers_cannot_run_jobs():
+    """Being let in is not enough to set off a job."""
+    assert _get("/auths/expiring", headers=HEADERS).status_code == 401
 
 
 def test_people():
-    """The real key resolves and the squadron comes back without any emails."""
+    """The squadron comes back without any emails."""
     response = _get("/roster/people", headers=HEADERS)
     assert response.status_code == 200, response.text
     people = response.json()["people"]
@@ -76,7 +81,7 @@ def test_people():
 
 
 def test_newest_month_opens():
-    """The newest month and its grid are readable with the same key."""
+    """The newest month and its grid are readable."""
     response = _get("/roster/months", headers=HEADERS)
     assert response.status_code == 200, response.text
 
@@ -87,8 +92,8 @@ def test_newest_month_opens():
 
 
 def test_session_required():
-    """A signed-in-only route refuses an anonymous caller."""
-    assert _get("/roster/auth/me").status_code == 401
+    """A signed-in-only route refuses a caller who has not signed in."""
+    assert _get("/roster/auth/me", headers=HEADERS).status_code == 401
 
 
 def test_a_made_up_code_is_refused():
@@ -114,7 +119,7 @@ def test_a_made_up_code_is_refused():
 
 
 def test_create_month_needs_a_session():
-    """A read key alone cannot open a month."""
+    """Being let in is not enough to open a month."""
     response = requests.post(
         _url("/roster/months"),
         json={"month": MONTH},

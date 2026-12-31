@@ -40,9 +40,14 @@ jobs:
           poetry export -f requirements.txt -o requirements.txt --without-hashes
 
       - uses: google-github-actions/auth@v3
+        id: auth
         with:
           workload_identity_provider: projects/746685680538/locations/global/workloadIdentityPools/github/providers/github
           service_account: github-deployer@vgs-stars-dev.iam.gserviceaccount.com
+          # The tests below need this pass to be let in
+          token_format: id_token
+          id_token_audience: https://vgs-stars-api-746685680538.europe-west2.run.app
+          id_token_include_email: true
 
       - uses: google-github-actions/setup-gcloud@v3
 
@@ -70,15 +75,14 @@ jobs:
           gcloud run services update-traffic "$SERVICE" \
             --project "$PROJECT_ID" --region "$REGION" --to-latest
 
-      # Checks the new version works with the real database and keys
+      # Checks the new version works with the real database
       - name: End-to-end
         env:
-          E2E_ROSTER_KEY: ${{ secrets.E2E_ROSTER_KEY }}
+          E2E_TOKEN: ${{ steps.auth.outputs.id_token }}
         run: |
-          URL="$(gcloud run services describe "$SERVICE" \
-            --project "$PROJECT_ID" --region "$REGION" \
-            --format 'value(status.url)')"
+          URL=https://vgs-stars-api-746685680538.europe-west2.run.app
           # Warms the revision, so the first assertion cannot race a cold start.
-          curl -fsS --retry 5 --retry-delay 5 --retry-connrefused "$URL/health/ready"
+          curl -fsS --retry 5 --retry-delay 5 --retry-connrefused \
+            -H "X-Serverless-Authorization: Bearer $E2E_TOKEN" "$URL/health/ready"
           poetry install --with dev --no-root
           E2E_BASE_URL="$URL" poetry run pytest tests/test_e2e.py -q

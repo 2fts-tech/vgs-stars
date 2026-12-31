@@ -113,7 +113,7 @@ vars. It runs after every deploy, and by hand with:
 ```bash
 export E2E_BASE_URL="$(gcloud run services describe vgs-stars-api \
   --project vgs-stars-dev --region europe-west2 --format 'value(status.url)')"
-export E2E_ROSTER_KEY=...          # a key scoped roster:read
+export E2E_TOKEN="$(gcloud auth print-identity-token)"
 poetry run pytest tests/test_e2e.py -v
 ```
 
@@ -227,22 +227,6 @@ Then restore with:
 gcloud firestore databases restore --source-backup=projects/vgs-stars-dev/locations/europe-west2/backups/ID --destination-database=restore-test
 ```
 
-## Managing Users
+## Who can call it
 
-Scheduled jobs and queued tasks sign in with a Google token from `vgs-stars-api@vgs-stars-dev.iam.gserviceaccount.com`. Every other endpoint except `/health` requires an API key stored in Firestore. Keys live in the `users` collection with fields `name` and `api_key` (hashed). To create one:
-
-1) Ensure your `.env` has Google Cloud settings configured, then install deps: `poetry install`.
-2) Run the helper and follow the prompt:
-
-   ```bash
-   poetry run python scripts/users.py --name "661VGS"
-   ```
-
-3) Copy the printed API key once; the database stores only the SHA-256 hash in `api_key`.
-4) Call the API with the header shown (defaults to `X-API-Key`):
-
-   ```bash
-   curl -H "X-API-Key: <your key>" http://localhost:8000/auths/expiring
-   ```
-
-To revoke, remove the user document from `users` or replace the stored hash.
+The service is private. Only accounts with the Cloud Run Invoker role get in, and only its own scheduled jobs and queued tasks can use `/auths` and `/roster/tasks`.

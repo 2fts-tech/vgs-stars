@@ -23,7 +23,7 @@ from tests.conftest import (
     ADMIN_ID,
     ADMIN_NAME,
     HEADERS,
-    JOBS_KEY,
+    JOBS,
     MEMBER_ID,
     MEMBER_NAME,
 )
@@ -36,7 +36,6 @@ pytestmark = pytest.mark.skipif(
 MONTH = "2027-03"
 DATES = ["2027-03-06", "2027-03-07"]
 TODAY = date(2027, 2, 1)
-JOBS = {"X-API-Key": JOBS_KEY}
 
 
 @pytest.fixture
@@ -529,8 +528,8 @@ def test_a_stars_outage_still_sends_reminders_then_retries(
 
 
 @pytest.mark.usefixtures("seed")
-def test_only_the_jobs_key_can_run_it(client):
-    """The dashboard's read key must not reach a background job."""
+def test_only_our_own_jobs_can_run_it(client):
+    """The dashboard must not reach a background job."""
     response = client.post("/roster/tasks/reminders", headers=HEADERS)
 
-    assert response.status_code == 403
+    assert response.status_code == 401

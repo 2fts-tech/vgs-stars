@@ -15,14 +15,12 @@ os.environ.setdefault("DATABASE_NOTIFICATIONS_COLLECTION", "auths_notification")
 os.environ.setdefault(
     "DATABASE_NOTIFICATION_BATCHES_COLLECTION", "auth_notification_batches"
 )
-os.environ.setdefault("DATABASE_USERS_COLLECTION", "users")
 os.environ.setdefault("RESEND_API_KEY", "test_resend_key")
 os.environ.setdefault("EMAIL_FROM", "Test Sender <test@example.com>")
 os.environ.setdefault("ROSTER_URL", "https://roster.example.com")
 os.environ.setdefault("EXPIRY_WARNING_DAYS", "30")
 os.environ.setdefault("ROSTER_REMINDER_EVERY_DAYS", "3")
 os.environ.setdefault("LOG_LEVEL", "INFO")
-os.environ.setdefault("API_KEY_HEADER_NAME", "X-API-Key")
 os.environ.setdefault(
     "CLOUD_TASKS_QUEUE_PATH", "projects/test/locations/test/queues/test"
 )
@@ -49,20 +47,18 @@ from fastapi.testclient import TestClient  # noqa: E402
 from google.cloud import firestore  # noqa: E402
 
 from app.config import (  # noqa: E402
-    DATABASE_USERS_COLLECTION,
+    JOBS_SERVICE_ACCOUNT,
     ROSTER_PEOPLE_COLLECTION,
     ROSTER_SESSIONS_COLLECTION,
-    SCOPE_ROSTER_JOBS,
-    SCOPE_ROSTER_READ,
     STARS_ORG_UNIT_ID,
 )
 from app.main import app  # noqa: E402
 from app.models.roster import Role  # noqa: E402
-from app.services import api_keys, database  # noqa: E402
+from app.services import database  # noqa: E402
 
-READ_KEY = "test-roster-read-key"
-HEADERS = {"X-API-Key": READ_KEY}
-JOBS_KEY = "test-roster-jobs-key"
+# Pretend passes for the dashboard and for our own timed jobs
+HEADERS = {"X-Serverless-Authorization": "Bearer dashboard-token"}
+JOBS = {"Authorization": "Bearer jobs-token"}
 ADMIN_ID = "p-1043"
 ADMIN_NAME = "J Doe"
 ADMIN_EMAIL = "jdoe@example.com"
@@ -76,6 +72,18 @@ def _fresh_firestore_client():
     database._client = None  # pylint: disable=protected-access
     yield
     database._client = None  # pylint: disable=protected-access
+
+
+@pytest.fixture(autouse=True)
+def google_check(mocker):
+    """Stand in for Google and only vouch for the jobs token."""
+
+    def check(token, *_args, **_kwargs):
+        if token != "jobs-token":
+            raise ValueError("Wrong token")
+        return {"email": JOBS_SERVICE_ACCOUNT, "email_verified": True}
+
+    return mocker.patch("app.security.id_token.verify_oauth2_token", side_effect=check)
 
 
 @pytest.fixture
@@ -120,23 +128,9 @@ def _person(person_id: str, name: str, role: Role, email: str | None) -> dict:
 
 @pytest.fixture
 def seed():
-    """Reset the emulator and add the two keys, an admin and a member."""
+    """Reset the emulator and add an admin and a member."""
     _wipe()
     store = firestore.Client()
-    store.collection(DATABASE_USERS_COLLECTION).document("read-key").set(
-        {
-            "name": "dashboard",
-            "api_key": api_keys.hash_api_key(READ_KEY),
-            "scopes": [SCOPE_ROSTER_READ],
-        }
-    )
-    store.collection(DATABASE_USERS_COLLECTION).document("jobs-key").set(
-        {
-            "name": "cloud-tasks-roster",
-            "api_key": api_keys.hash_api_key(JOBS_KEY),
-            "scopes": [SCOPE_ROSTER_JOBS],
-        }
-    )
     people = store.collection(ROSTER_PEOPLE_COLLECTION)
     people.document(f"{STARS_ORG_UNIT_ID}:{ADMIN_ID}").set(
         _person(ADMIN_ID, ADMIN_NAME, Role.ADMIN, ADMIN_EMAIL)
@@ -199,7 +193,7 @@ def _bearer(store, person_id: str, name: str, role: Role) -> dict:
         role: What they are allowed to do.
 
     Returns:
-        The read key and the Authorization header, as the dashboard sends.
+        The headers the dashboard sends for a signed-in person.
     """
     token = secrets.token_urlsafe(32)
     store.collection(ROSTER_SESSIONS_COLLECTION).document(

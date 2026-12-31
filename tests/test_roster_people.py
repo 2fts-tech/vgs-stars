@@ -13,7 +13,7 @@ from app.config import ROSTER_PEOPLE_COLLECTION, STARS_ORG_UNIT_ID
 from app.models.roster import Role
 from app.models.stars import Person, User
 from app.services import stars_client
-from tests.conftest import ADMIN_EMAIL, JOBS_KEY, deactivate
+from tests.conftest import ADMIN_EMAIL, JOBS, deactivate
 
 needs_emulator = pytest.mark.skipif(
     "FIRESTORE_EMULATOR_HOST" not in os.environ,
@@ -130,7 +130,7 @@ def test_sync_marks_leavers_inactive_and_keeps_roles(client, seed, mocker):
     """A rerun keeps whoever left as inactive, without disturbing the admins."""
     _stars_lists(mocker, "p-1043")
 
-    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+    client.post("/roster/tasks/sync-people", headers=JOBS)
 
     people = seed.collection(ROSTER_PEOPLE_COLLECTION)
     # p-2210 was seeded by the fixture and STARS no longer lists them.
@@ -146,7 +146,7 @@ def test_a_leaver_loses_their_email_but_keeps_their_role(client, seed, mocker):
     """Inactive stops sign-in; the role stays so a STARS blip never demotes."""
     _stars_lists(mocker, "p-2210")
 
-    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+    client.post("/roster/tasks/sync-people", headers=JOBS)
 
     leaver = seed.collection(ROSTER_PEOPLE_COLLECTION).document(
         f"{STARS_ORG_UNIT_ID}:p-1043"
@@ -163,7 +163,7 @@ def test_sync_brings_back_someone_who_rejoins(client, seed, mocker):
     deactivate(seed, "p-2210")
     _stars_lists(mocker, "p-1043", "p-2210")
 
-    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+    client.post("/roster/tasks/sync-people", headers=JOBS)
 
     member = seed.collection(ROSTER_PEOPLE_COLLECTION).document(
         f"{STARS_ORG_UNIT_ID}:p-2210"
@@ -176,7 +176,7 @@ def test_sync_refuses_to_wipe_on_an_empty_stars_answer(client, seed, mocker):
     """A bad STARS response must not delete the squadron and its admins."""
     mocker.patch.object(stars_client, "get_people_for_unit", return_value=([], set()))
 
-    response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+    response = client.post("/roster/tasks/sync-people", headers=JOBS)
 
     assert response.json() == {"synced": 0, "deactivated": 0}
     people = seed.collection(ROSTER_PEOPLE_COLLECTION)
@@ -197,7 +197,7 @@ def test_a_bad_stars_record_never_costs_anyone_access(client, seed, mocker):
     mocker.patch.object(stars_client, "get_users", return_value=[])
     mocker.patch.object(stars_client, "get_currency_states", return_value={})
 
-    response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+    response = client.post("/roster/tasks/sync-people", headers=JOBS)
 
     assert response.json() == {"synced": 1, "deactivated": 0}
     people = seed.collection(ROSTER_PEOPLE_COLLECTION)
@@ -232,7 +232,7 @@ def test_sync_grades_pilots_from_their_currencies(client, seed, mocker):
         },
     )
 
-    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+    client.post("/roster/tasks/sync-people", headers=JOBS)
 
     assert lookup.call_args.args[1] == ["p-2210", "p-3000", "p-3001"]
     people = seed.collection(ROSTER_PEOPLE_COLLECTION)
@@ -260,7 +260,7 @@ def test_missing_currencies_keep_grades_and_still_sync(client, seed, mocker, ans
     _stars_lists(mocker, "p-2210")
     mocker.patch.object(stars_client, "get_currency_states", **answer)
 
-    response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+    response = client.post("/roster/tasks/sync-people", headers=JOBS)
 
     assert response.json() == {"synced": 1, "deactivated": 1}
     record = member.get().to_dict()

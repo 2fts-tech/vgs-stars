@@ -3,118 +3,34 @@
 import asyncio
 import logging
 
-from fastapi import Depends, HTTPException, Request, Security, status
-from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import Depends, HTTPException, Security, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.auth import exceptions as google_exceptions
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 
-from app.config import (
-    API_KEY_HEADER_NAME,
-    JOBS_AUDIENCE,
-    JOBS_SERVICE_ACCOUNT,
-    SCOPE_ROSTER_JOBS,
-    SCOPE_STARS,
-)
+from app.config import JOBS_AUDIENCE, JOBS_SERVICE_ACCOUNT
 from app.models.roster import Role
-from app.services import api_keys, roster_auth
+from app.services import roster_auth
 
 logger = logging.getLogger(__name__)
-
-api_key_header = APIKeyHeader(
-    name=API_KEY_HEADER_NAME,
-    description="API key required to access protected endpoints",
-    auto_error=False,
-)
-
-
-async def verify_api_key(
-    request: Request,
-    api_key: str | None = Security(api_key_header),
-) -> dict:
-    """Validate API key from header using Firestore-backed records only."""
-    # Allow dynamic header name from settings if different to default
-    if not api_key and request:
-        api_key = request.headers.get(API_KEY_HEADER_NAME)
-
-    if not api_key:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="API key required",
-            headers={"WWW-Authenticate": "API-Key"},
-        )
-
-    # Firestore-backed keys (no static shortcuts)
-    try:
-        record = await api_keys.resolve_api_key(api_key)
-    except Exception as exc:  # pragma: no cover - defensive logging
-        logger.error("API key validation failed: %s", exc, exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Authentication unavailable",
-            headers={"WWW-Authenticate": "API-Key"},
-        ) from exc
-
-    # A key with no scopes is refused everywhere rather than assumed harmless.
-    if not record or not record.get("scopes"):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid API key",
-            headers={"WWW-Authenticate": "API-Key"},
-        )
-
-    return {
-        "source": "firestore",
-        "name": record.get("name"),
-        "scopes": record["scopes"],
-    }
-
-
-def require_scope(scope: str):
-    """Only let in callers who are allowed to do this.
-
-    Args:
-        scope: Scope the caller's key must list.
-
-    Returns:
-        A FastAPI dependency yielding the caller record.
-    """
-
-    # Scheduled jobs and queued tasks may also show a Google token instead of a key
-    verify = verify_job_caller if scope in JOB_SCOPES else verify_api_key
-
-    async def dependency(caller: dict = Depends(verify)) -> dict:
-        """Reject a valid key that is not allowed to do this."""
-        if scope not in caller["scopes"]:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Insufficient scope",
-            )
-        return caller
-
-    return dependency
-
 
 bearer_scheme = HTTPBearer(
     description="Roster session token from sign-in",
     auto_error=False,
 )
 
-# What a Google token from the jobs account is allowed to do
-JOB_SCOPES = (SCOPE_STARS, SCOPE_ROSTER_JOBS)
-
 # One shared connection for fetching Google's signing keys
 _google_request = google_requests.Request()
 
 
-async def _verify_google_token(token: str) -> dict:
-    """Check a Google token came from the jobs account and was made for this API.
+async def require_job(
+    credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
+) -> None:
+    """Only let in our own timed jobs and queued tasks.
 
     Args:
-        token: The bearer token from the request.
-
-    Returns:
-        The caller record, carrying the job scopes.
+        credentials: Bearer credentials from the Authorization header, if any.
 
     Raises:
         HTTPException: 401 if the token is bad, or 503 if Google cannot be reached.
@@ -124,12 +40,14 @@ async def _verify_google_token(token: str) -> dict:
         detail="Invalid token",
         headers={"WWW-Authenticate": "Bearer"},
     )
+    if not credentials:
+        raise invalid
 
     try:
         # Checking with Google is slow so everyone else carries on meanwhile
         claims = await asyncio.to_thread(
             id_token.verify_oauth2_token,
-            token,
+            credentials.credentials,
             _google_request,
             JOBS_AUDIENCE,
             clock_skew_in_seconds=10,
@@ -148,32 +66,6 @@ async def _verify_google_token(token: str) -> dict:
     if claims.get("email") != JOBS_SERVICE_ACCOUNT or not claims.get("email_verified"):
         logger.warning("Job token from the wrong account refused")
         raise invalid
-
-    return {"source": "google", "name": claims["email"], "scopes": list(JOB_SCOPES)}
-
-
-async def verify_job_caller(
-    request: Request,
-    api_key: str | None = Security(api_key_header),
-    credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
-) -> dict:
-    """Accept an API key, or a Google token from the jobs account.
-
-    Args:
-        request: The incoming request.
-        api_key: Key from the API key header, if any.
-        credentials: Bearer credentials from the Authorization header, if any.
-
-    Returns:
-        The caller record with its scopes.
-
-    Raises:
-        HTTPException: 401 if neither is valid, or 503 if checking is down.
-    """
-    # Jobs that still send a key keep using it until the key is deleted
-    if api_key or not credentials:
-        return await verify_api_key(request, api_key)
-    return await _verify_google_token(credentials.credentials)
 
 
 async def verify_session(

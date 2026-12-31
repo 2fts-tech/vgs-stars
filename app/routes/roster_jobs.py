@@ -9,9 +9,9 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
-from app.config import ROSTER_DUTY_CURRENCY_ID, SCOPE_ROSTER_JOBS
+from app.config import ROSTER_DUTY_CURRENCY_ID
 from app.models.roster import ChangeState, Role
-from app.security import require_scope
+from app.security import require_job
 from app.services import (
     email_service,
     roster_auth,
@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/roster/tasks",
     tags=["roster"],
-    dependencies=[Depends(require_scope(SCOPE_ROSTER_JOBS))],
+    dependencies=[Depends(require_job)],
 )
 
 
