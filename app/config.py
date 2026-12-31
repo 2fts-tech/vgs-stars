@@ -21,7 +21,6 @@ DATABASE_NOTIFICATIONS_COLLECTION = os.environ["DATABASE_NOTIFICATIONS_COLLECTIO
 DATABASE_NOTIFICATION_BATCHES_COLLECTION = os.environ[
     "DATABASE_NOTIFICATION_BATCHES_COLLECTION"
 ]
-DATABASE_USERS_COLLECTION = os.environ["DATABASE_USERS_COLLECTION"]
 
 # -- Email (Resend) -----------------------------------------------------------
 RESEND_API_KEY = os.environ["RESEND_API_KEY"]
@@ -32,7 +31,6 @@ ROSTER_URL = os.environ["ROSTER_URL"]
 # -- Application ---------------------------------------------------------------
 EXPIRY_WARNING_DAYS = int(os.environ["EXPIRY_WARNING_DAYS"])
 LOG_LEVEL = os.environ["LOG_LEVEL"]
-API_KEY_HEADER_NAME = os.environ["API_KEY_HEADER_NAME"]
 CLOUD_TASKS_QUEUE_PATH = os.environ["CLOUD_TASKS_QUEUE_PATH"]
 
 # -- Cloud Tasks ---------------------------------------------------------------
@@ -126,11 +124,6 @@ ROSTER_COMMENT_MAX_LENGTH = 200
 
 # The squadron flies to UK local time, and Cloud Run runs in UTC.
 ROSTER_TIMEZONE = "Europe/London"
-
-# Scopes carried by API key records.
-SCOPE_STARS = "stars"
-SCOPE_ROSTER_READ = "roster:read"
-SCOPE_ROSTER_JOBS = "roster:jobs"
 
 
 def configure_logging() -> None:

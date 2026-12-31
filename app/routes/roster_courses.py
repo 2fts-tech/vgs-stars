@@ -7,7 +7,6 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from app.config import SCOPE_ROSTER_READ
 from app.models.roster import RosterCourse
 from app.routes.roster import (
     MAX_GRID_DATES,
@@ -18,16 +17,12 @@ from app.routes.roster import (
     grid_rows,
     queue_opened_email,
 )
-from app.security import require_admin, require_scope
+from app.security import require_admin
 from app.services import roster_courses, roster_months
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(
-    prefix="/roster",
-    tags=["roster"],
-    dependencies=[Depends(require_scope(SCOPE_ROSTER_READ))],
-)
+router = APIRouter(prefix="/roster", tags=["roster"])
 
 
 def _unknown_course() -> HTTPException:

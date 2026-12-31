@@ -23,7 +23,7 @@ from tests.conftest import (
     ADMIN_ID,
     ADMIN_NAME,
     HEADERS,
-    JOBS_KEY,
+    JOBS,
     MEMBER_ID,
     MEMBER_NAME,
     deactivate,
@@ -204,11 +204,6 @@ def test_a_leaver_who_answered_only_other_dates_is_off_the_grid(client, open_mon
     assert [row["personId"] for row in response.json()["rows"]] == [ADMIN_ID]
 
 
-def test_grid_needs_a_key(client):
-    """The squadron's whereabouts are not readable without the dashboard key."""
-    assert client.get(f"/roster/months/{MONTH}/grid").status_code == 401
-
-
 @pytest.mark.usefixtures("seed")
 def test_grid_for_a_month_that_was_never_opened_is_404(client):
     """Browsing past the earliest month must say so, not answer emptily."""
@@ -309,17 +304,6 @@ def test_setting_a_date_needs_a_session(client):
         f"/roster/people/{MEMBER_ID}/days/{SATURDAY}",
         json={"status": "Y"},
         headers=HEADERS,
-    )
-    assert response.status_code == 401
-
-
-@pytest.mark.usefixtures("open_month")
-def test_setting_a_date_needs_the_dashboard_key(client, member_auth):
-    """A sign-in token on its own does not work from outside the dashboard."""
-    response = client.put(
-        f"/roster/people/{MEMBER_ID}/days/{SATURDAY}",
-        json={"status": "Y"},
-        headers={"Authorization": member_auth["Authorization"]},
     )
     assert response.status_code == 401
 
@@ -540,7 +524,7 @@ def test_a_waiting_change_can_be_swapped(
     url = f"/roster/changes/{old}/approve"
     assert client.post(url, headers=admin_auth).status_code == 409
 
-    url, jobs = "/roster/tasks/send-changes", {"X-API-Key": JOBS_KEY}
+    url, jobs = "/roster/tasks/send-changes", JOBS
     for body in [body for to, body in queued if to.endswith(url)]:
         assert client.post(url, json=body, headers=jobs).status_code == 204
     [(emails, _)] = [call.args for call in batch.call_args_list]
@@ -565,7 +549,7 @@ def test_saving_the_original_answer_cancels_a_waiting_change(
     assert (row["entries"][SATURDAY] == before) is (comment is None)
     assert [c["changeId"] for c in _changes(client, "superseded")] == [change_id]
 
-    url, jobs = "/roster/tasks/send-changes", {"X-API-Key": JOBS_KEY}
+    url, jobs = "/roster/tasks/send-changes", JOBS
     [body] = [body for to, body in queued if to.endswith(url)]
     assert client.post(url, json=body, headers=jobs).status_code == 204
     batch.assert_not_called()
@@ -769,9 +753,7 @@ def test_admins_get_one_email_once_changes_go_quiet(
 
     def replay(body: dict) -> None:
         """Run a change email task as the queue would."""
-        response = client.post(
-            "/roster/tasks/send-changes", json=body, headers={"X-API-Key": JOBS_KEY}
-        )
+        response = client.post("/roster/tasks/send-changes", json=body, headers=JOBS)
         assert response.status_code == 204, response.text
 
     first, last = [body for url, body in queued if url.endswith("/send-changes")]
@@ -799,7 +781,7 @@ def test_a_user_gets_one_email_for_an_edit_and_a_rejection(
     )
     assert response.status_code == 200, response.text
 
-    url, jobs = "/roster/tasks/send-user-changes", {"X-API-Key": JOBS_KEY}
+    url, jobs = "/roster/tasks/send-user-changes", JOBS
     tasks = [body for to, body in queued if to.endswith(url)]
     # Only the latest change sends the email, and a repeat sends nothing.
     for body in [*tasks, tasks[-1]]:
@@ -819,7 +801,7 @@ def test_a_rejection_sends_even_if_a_newer_request_lost_its_email(
     older = _request_change(client, admin_auth, member_auth)
     assert _set(client, admin_auth, MEMBER_ID, SUNDAY, "Y").status_code == 200
     newer = _set(client, member_auth, MEMBER_ID, SUNDAY, "N", comment="Work")
-    jobs = {"X-API-Key": JOBS_KEY}
+    jobs = JOBS
     for change_id in (newer.json()["changeId"], older):
         response = client.post(
             f"/roster/changes/{change_id}/reject",
@@ -845,7 +827,7 @@ def test_changes_wait_while_no_admin_has_an_email(
     admin = frozen_month.collection(ROSTER_PEOPLE_COLLECTION).document(
         f"{STARS_ORG_UNIT_ID}:{ADMIN_ID}"
     )
-    url, jobs = "/roster/tasks/send-changes", {"X-API-Key": JOBS_KEY}
+    url, jobs = "/roster/tasks/send-changes", JOBS
     admin.update({"email": None})
     assert client.post(url, json=body, headers=jobs).status_code == 204
     batch.assert_not_called()

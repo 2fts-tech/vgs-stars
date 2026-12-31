@@ -21,7 +21,7 @@ SUNDAY = "2027-03-07"
 
 
 def _send(client, method: str, path: str, auth: dict, body=None):
-    """Call the API as the dashboard does, with the key and a session.
+    """Call the API as the dashboard does, with a session.
 
     Args:
         client: The test client.
@@ -203,10 +203,8 @@ def test_a_course_needs_dates_and_a_short_title(client, admin_auth):
     assert _send(client, "POST", "/roster/courses", admin_auth, body).status_code == 422
 
 
-def test_members_and_keyless_callers_cannot_change_courses(
-    client, admin_auth, member_auth
-):
-    """Every course write is an admin's, and only through the dashboard."""
+def test_members_and_strangers_cannot_change_courses(client, admin_auth, member_auth):
+    """Every course write needs a signed-in admin."""
     course_id = _course(client, admin_auth, SUMMER)
     base = f"/roster/courses/{course_id}"
     writes = [
@@ -217,6 +215,4 @@ def test_members_and_keyless_callers_cannot_change_courses(
     ]
     for method, path, body in writes:
         assert _send(client, method, path, member_auth, body).status_code == 403
-        token_only = {"Authorization": admin_auth["Authorization"]}
-        response = client.request(method, path, json=body, headers=token_only)
-        assert response.status_code == 401
+        assert _send(client, method, path, {}, body).status_code == 401

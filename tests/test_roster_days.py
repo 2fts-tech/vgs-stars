@@ -40,7 +40,7 @@ def open_month(seed):
 
 
 def _patch(client, auth: dict, day: str, body: dict):
-    """Set note boxes as the dashboard does, with the key and a session.
+    """Set note boxes as the dashboard does, with a session.
 
     Args:
         client: The test client.

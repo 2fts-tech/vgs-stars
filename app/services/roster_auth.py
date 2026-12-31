@@ -35,7 +35,7 @@ class RateLimited(Exception):
 
 
 def _hash(value: str) -> str:
-    """Hash a secret for storage, matching how API keys are stored.
+    """Hash a secret for storage.
 
     Args:
         value: Plain text secret.

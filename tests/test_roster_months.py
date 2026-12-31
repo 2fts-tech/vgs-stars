@@ -10,15 +10,12 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.config import (
-    DATABASE_USERS_COLLECTION,
     ROSTER_MONTHS_COLLECTION,
     ROSTER_PEOPLE_COLLECTION,
     ROSTER_TIMEZONE,
-    SCOPE_STARS,
     STARS_ORG_UNIT_ID,
 )
 from app.models.roster import Role
-from app.services import api_keys
 from tests.conftest import (
     ADMIN_EMAIL,
     ADMIN_ID,
@@ -101,21 +98,6 @@ def test_people_never_returns_email(client):
     assert people[0]["rank"] == "Fg Off"
     assert all("email" not in person for person in people)
     assert ADMIN_EMAIL not in response.text
-
-
-def test_roster_reads_reject_a_stars_key(client, seed):
-    """A key scoped for STARS must not reach the roster."""
-    seed.collection(DATABASE_USERS_COLLECTION).document("stars-key").set(
-        {
-            "name": "stars",
-            "api_key": api_keys.hash_api_key("test-stars-key"),
-            "scopes": [SCOPE_STARS],
-        }
-    )
-
-    for path in ("/roster/people", "/roster/months", f"/roster/months/{MONTH}/grid"):
-        response = client.get(path, headers={"X-API-Key": "test-stars-key"})
-        assert response.status_code == 403
 
 
 def test_create_month_makes_every_weekend(client, admin_auth):

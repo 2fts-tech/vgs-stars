@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.config import SCOPE_STARS, configure_logging
+from app.config import configure_logging
 from app.routes import (
     auths,
     health,
@@ -20,7 +20,7 @@ from app.routes import (
     roster_jobs,
     unsubscribe,
 )
-from app.security import require_scope
+from app.security import require_job
 from app.services import database
 
 # Configure logging as early as possible.
@@ -129,8 +129,8 @@ app.include_router(roster_changes.router)
 
 
 # Root endpoint
-@app.get("/")
-async def root(_: dict = Depends(require_scope(SCOPE_STARS))):
+@app.get("/", dependencies=[Depends(require_job)])
+async def root():
     """Root endpoint with API information.
 
     Returns:

@@ -13,11 +13,7 @@ from google.api_core.exceptions import Conflict
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
-from app.config import (
-    ROSTER_COMMENT_MAX_LENGTH,
-    SCOPE_ROSTER_JOBS,
-    SCOPE_ROSTER_READ,
-)
+from app.config import ROSTER_COMMENT_MAX_LENGTH
 from app.models.roster import (
     Part,
     Role,
@@ -25,7 +21,7 @@ from app.models.roster import (
     RosterMonth,
     Status,
 )
-from app.security import require_admin, require_scope, verify_session
+from app.security import require_admin, require_job, verify_session
 from app.services import (
     cloud_tasks,
     email_service,
@@ -41,17 +37,13 @@ logger = logging.getLogger(__name__)
 # A course runs a week or two, so two months of dates is already generous.
 MAX_GRID_DATES = 62
 
-router = APIRouter(
-    prefix="/roster",
-    tags=["roster"],
-    dependencies=[Depends(require_scope(SCOPE_ROSTER_READ))],
-)
+router = APIRouter(prefix="/roster", tags=["roster"])
 
 # Only our own timed jobs and email queue can call these
 tasks_router = APIRouter(
     prefix="/roster/tasks",
     tags=["roster"],
-    dependencies=[Depends(require_scope(SCOPE_ROSTER_JOBS))],
+    dependencies=[Depends(require_job)],
 )
 
 

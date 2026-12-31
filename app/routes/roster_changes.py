@@ -8,18 +8,14 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from app.config import ROSTER_COMMENT_MAX_LENGTH, SCOPE_ROSTER_READ
+from app.config import ROSTER_COMMENT_MAX_LENGTH
 from app.models.roster import ChangeState, Part, Status
-from app.security import require_admin, require_scope
+from app.security import require_admin
 from app.services import cloud_tasks, roster_auth, roster_availability, roster_months
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(
-    prefix="/roster",
-    tags=["roster"],
-    dependencies=[Depends(require_scope(SCOPE_ROSTER_READ))],
-)
+router = APIRouter(prefix="/roster", tags=["roster"])
 
 
 class ChangeResponse(BaseModel):

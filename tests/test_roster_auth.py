@@ -11,26 +11,23 @@ import pytest
 from google.auth import exceptions as google_exceptions
 
 from app.config import (
-    API_KEY_HEADER_NAME,
-    DATABASE_USERS_COLLECTION,
     JOBS_AUDIENCE,
     JOBS_SERVICE_ACCOUNT,
     ROSTER_CODES_COLLECTION,
     ROSTER_REMEMBER_DEVICE_DAYS,
     ROSTER_SESSION_HOURS,
-    SCOPE_STARS,
 )
-from app.services import api_keys, cloud_tasks
+from app.services import cloud_tasks
 from tests.conftest import ADMIN_EMAIL
 from tests.conftest import ADMIN_ID as PERSON_ID
-from tests.conftest import HEADERS, JOBS_KEY, MEMBER_ID, deactivate
+from tests.conftest import HEADERS, JOBS, MEMBER_ID, deactivate
 
 pytestmark = [
     pytest.mark.skipif(
         "FIRESTORE_EMULATOR_HOST" not in os.environ,
         reason="needs the Firestore emulator: gcloud emulators firestore start",
     ),
-    # Every test here wants the seeded key and people, as the old autouse did.
+    # Every test here needs some made-up people to work with
     pytest.mark.usefixtures("seed"),
 ]
 
@@ -229,25 +226,6 @@ def test_fourth_code_request_in_an_hour_is_refused(client):
     assert _request_code(client).status_code == 429
 
 
-def test_request_code_rejects_a_stars_key(client, seed, queued):
-    """A key scoped for STARS must not reach the roster."""
-    seed.collection(DATABASE_USERS_COLLECTION).document("stars-key").set(
-        {
-            "name": "stars",
-            "api_key": api_keys.hash_api_key("test-stars-key"),
-            "scopes": ["stars"],
-        }
-    )
-
-    response = client.post(
-        "/roster/auth/request-code",
-        json={"personId": PERSON_ID},
-        headers={"X-API-Key": "test-stars-key"},
-    )
-    assert response.status_code == 403
-    assert not queued
-
-
 @pytest.mark.parametrize(
     "remember_device,expected_days", [(False, 0), (True, ROSTER_REMEMBER_DEVICE_DAYS)]
 )
@@ -275,61 +253,24 @@ def test_remember_device_sets_the_session_lifetime(
     assert expected - timedelta(minutes=1) < lifetime <= expected
 
 
-def test_stars_key_still_reaches_the_stars_routes(client, seed):
-    """The scope check must not lock the existing notification service out."""
-    seed.collection(DATABASE_USERS_COLLECTION).document("stars-key").set(
-        {
-            "name": "661VGS",
-            "api_key": api_keys.hash_api_key("test-stars-key"),
-            "scopes": [SCOPE_STARS],
-        }
-    )
+def test_jobs_sign_in_with_a_google_token_from_our_own_account(client, google_check):
+    """Scheduled jobs and queued tasks show a Google token."""
+    assert client.get("/", headers=JOBS).status_code == 200
+    assert google_check.call_args.args[2] == JOBS_AUDIENCE
 
-    allowed = client.get("/", headers={"X-API-Key": "test-stars-key"})
-    assert allowed.status_code == 200
+    google_check.side_effect = None
+    google_check.return_value = {"email": "a@example.com", "email_verified": True}
+    assert client.get("/", headers=JOBS).status_code == 401
 
-    refused = client.get("/", headers=HEADERS)
-    assert refused.status_code == 403
+    google_check.side_effect = ValueError("Token expired")
+    assert client.get("/", headers=JOBS).status_code == 401
 
-
-def test_key_with_no_scopes_is_refused(client, seed):
-    """Every key must say what it is allowed to do."""
-    seed.collection(DATABASE_USERS_COLLECTION).document("legacy-key").set(
-        {"name": "legacy", "api_key": api_keys.hash_api_key("legacy-key")}
-    )
-
-    response = client.get("/", headers={"X-API-Key": "legacy-key"})
-    assert response.status_code == 401
+    google_check.side_effect = google_exceptions.TransportError("Google is down")
+    assert client.get("/", headers=JOBS).status_code == 503
 
 
-def test_jobs_sign_in_with_a_google_token_from_our_own_account(client, mocker):
-    """Scheduled jobs and queued tasks show a Google token rather than a key."""
-    verify = mocker.patch(
-        "app.security.id_token.verify_oauth2_token",
-        return_value={"email": JOBS_SERVICE_ACCOUNT, "email_verified": True},
-    )
-    bearer = {"Authorization": "Bearer google-token"}
-
-    assert client.get("/", headers=bearer).status_code == 200
-    assert verify.call_args.args[2] == JOBS_AUDIENCE
-
-    verify.return_value = {"email": "someone@example.com", "email_verified": True}
-    assert client.get("/", headers=bearer).status_code == 401
-
-    verify.side_effect = ValueError("Token expired")
-    assert client.get("/", headers=bearer).status_code == 401
-
-    verify.side_effect = google_exceptions.TransportError("Google is down")
-    assert client.get("/", headers=bearer).status_code == 503
-
-    # Roster routes still want their key and never ask Google
-    calls = verify.call_count
-    assert client.get("/roster/months", headers=bearer).status_code == 401
-    assert verify.call_count == calls
-
-
-def test_queued_tasks_carry_a_google_token_and_no_key(mocker):
-    """Queued tasks sign in as the jobs account and never carry an API key."""
+def test_queued_tasks_carry_a_google_token(mocker):
+    """Queued tasks sign in as the jobs account."""
     # Build the real task but hand it to a pretend Google
     mocker.stop(cloud_tasks._enqueue)  # pylint: disable=protected-access
     tasks_client = mocker.patch("app.services.cloud_tasks._client").return_value
@@ -341,34 +282,24 @@ def test_queued_tasks_carry_a_google_token_and_no_key(mocker):
         "service_account_email": JOBS_SERVICE_ACCOUNT,
         "audience": JOBS_AUDIENCE,
     }
-    assert API_KEY_HEADER_NAME not in task["http_request"]["headers"]
 
 
 def test_send_code_task_emails_only_a_real_code_to_its_owner(
     client, seed, sent, queued
 ):
-    """Only the real code reaches its owner, and only with the jobs key."""
-    seed.collection(DATABASE_USERS_COLLECTION).document("stars-key").set(
-        {
-            "name": "stars",
-            "api_key": api_keys.hash_api_key("test-stars-key"),
-            "scopes": [SCOPE_STARS],
-        }
-    )
+    """Only the real code reaches its owner, and only from the queue."""
     nonce = _request_code(client).json()["nonce"]
     url, body = queued[-1]
     wrong_code = f"{(int(body['code']) + 1) % 1_000_000:06d}"
     record = seed.collection(ROSTER_CODES_COLLECTION).document(body["key"])
 
-    def replay(task_body: dict, headers: dict | None = None) -> int:
-        """Send the email task as the queue would, with the jobs key by default."""
-        headers = headers or {"X-API-Key": JOBS_KEY}
+    def replay(task_body: dict, headers: dict = JOBS) -> int:
+        """Send the email task as the queue would."""
         return client.post(
             urlparse(url).path, json=task_body, headers=headers
         ).status_code
 
-    assert replay(body, HEADERS) == 403
-    assert replay(body, {"X-API-Key": "test-stars-key"}) == 403
+    assert replay(body, HEADERS) == 401
     assert replay({**body, "email": "someone@example.com"}) == 422
     assert replay({**body, "key": "0" * 64}) == 204
     # A wrong code is a guess, so it counts towards the five-guess lockout.
