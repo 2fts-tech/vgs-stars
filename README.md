@@ -45,10 +45,6 @@ poetry run python run.py
 
 The API will be available at `http://localhost:8000`
 
-### API Documentation
-
-Once running, visit `http://localhost:8000/docs` for interactive Swagger documentation.
-
 ## API Endpoints
 
 ### Health
