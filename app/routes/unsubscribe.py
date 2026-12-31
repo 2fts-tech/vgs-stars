@@ -1,4 +1,4 @@
-"""Public unsubscribe endpoint."""
+"""Unsubscribe pages the dashboard shows on our behalf."""
 
 import html
 import logging
