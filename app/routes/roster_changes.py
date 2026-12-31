@@ -134,7 +134,7 @@ async def _decide(
     except roster_availability.NotPending as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="This change has already been decided",
+            detail="This change is no longer waiting",
         ) from e
 
     try:
