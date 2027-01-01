@@ -14,6 +14,7 @@ from app.config import configure_logging
 from app.routes import (
     auths,
     health,
+    logs,
     roster,
     roster_changes,
     roster_courses,
@@ -126,6 +127,7 @@ app.include_router(roster.tasks_router)
 app.include_router(roster_jobs.router)
 app.include_router(roster_courses.router)
 app.include_router(roster_changes.router)
+app.include_router(logs.router)
 
 
 # Root endpoint
@@ -175,6 +177,13 @@ async def root():
             "roster_changes": "GET /roster/changes",
             "roster_approve": "POST /roster/changes/{change_id}/approve",
             "roster_reject": "POST /roster/changes/{change_id}/reject",
+            "logs_unit": "GET /logs/{unit}",
+            "logs_sheets": "GET /logs/{unit}/sheets",
+            "logs_save_sheet": "PUT /logs/{unit}/sheets",
+            "logs_weather": "GET /logs/{unit}/weather",
+            "logs_save_weather": "PUT /logs/{unit}/weather",
+            "logs_template": "GET /logs/{unit}/template",
+            "logs_save_template": "PUT /logs/{unit}/template",
         },
     }
 

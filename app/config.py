@@ -1,8 +1,4 @@
-"""Application configuration loaded from environment variables.
-
-All settings are read eagerly at import time via os.environ[] so that
-missing variables surface immediately as KeyError on startup.
-"""
+"""Application configuration loaded from environment variables."""
 
 import json
 import logging
@@ -121,6 +117,16 @@ if ROSTER_REMINDER_EVERY_DAYS < 1:
 
 # A reason on the grid is a sentence, not an essay, and it is shown to everyone.
 ROSTER_COMMENT_MAX_LENGTH = 200
+
+# -- Flight logs ---------------------------------------------------------------
+LOG_SHEETS_COLLECTION = "log_sheets"
+LOG_WEATHER_COLLECTION = "log_weather"
+LOG_TEMPLATES_COLLECTION = "log_templates"
+# Details of each squadron by short name including its STARS number
+STARS_UNIT_MAP_COLLECTION = "stars_unit_map"
+# Read the sheets again after ten minutes in case something else changed them
+LOG_CACHE_SECONDS = 600
+LOG_TEMPLATE_MAX_BYTES = 1_000_000
 
 # The squadron flies to UK local time, and Cloud Run runs in UTC.
 ROSTER_TIMEZONE = "Europe/London"
