@@ -79,6 +79,22 @@ class LogSheet(BaseModel):
     hours_after: int | None = Field(None, gt=0, le=6_000_000, description="Minutes")
     launches_after: int | None = Field(None, ge=0, le=100_000_000)
 
+    @model_validator(mode="after")
+    def has_rows_from_its_own_day(self) -> Self:
+        """Refuse an empty sheet or a launch from another day.
+
+        Returns:
+            The sheet, unchanged.
+
+        Raises:
+            ValueError: If there is nothing to save or a take-off is on another day.
+        """
+        if self.launches is self.hours_after is self.launches_after is None:
+            raise ValueError("The sheet is empty")
+        if any(row.take_off_time.date() != self.date for row in self.launches or []):
+            raise ValueError("A launch is from another day")
+        return self
+
 
 class LogSheets(BaseModel):
     """Every sheet a unit has saved, oldest first."""

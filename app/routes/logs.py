@@ -79,7 +79,7 @@ async def read_sheets(unit: UnitName) -> LogSheets:
 async def save_sheet(unit: UnitName, sheet: LogSheet) -> dict:
     """Save one aircraft's whole day, all of it or none of it.
 
-    Each save replaces that day, so two sheets for one day must come together.
+    A day's launches are replaced, so send them all at once. Totals left out are kept.
 
     Args:
         unit: The unit's short name.
@@ -172,7 +172,7 @@ async def save_template(unit: UnitName, request: Request) -> dict:
         # Only reads the list of contents and never unpacks anything
         with ZipFile(BytesIO(data)) as workbook:
             workbook.getinfo("xl/workbook.xml")
-    except (BadZipFile, KeyError) as exc:
+    except (BadZipFile, KeyError, NotImplementedError, ValueError) as exc:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "The template is not an Excel file"
         ) from exc

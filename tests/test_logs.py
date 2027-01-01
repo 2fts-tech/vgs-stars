@@ -115,6 +115,7 @@ def test_a_sheet_is_saved_then_replaced(client):
         {"landingTime": "2026-06-20T04:30:00"},
         {"flightTime": 241},
         {"takeOffTime": "2026-06-20T04:31:00Z"},
+        {"takeOffTime": "2026-06-19T04:31:00"},
         {"typo": 1},
     ],
 )
