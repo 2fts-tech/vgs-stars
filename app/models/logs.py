@@ -23,7 +23,7 @@ ROW = ConfigDict(
 
 
 class LogUnit(BaseModel):
-    """A squadron's details, keyed by its short name such as ``661vgs``."""
+    """A squadron's details, stored by short name such as ``units/661vgs``."""
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
@@ -68,7 +68,7 @@ class Launch(BaseModel):
 
 
 class LogSheet(BaseModel):
-    """One aircraft's day, keyed by ``{unit}:{date}:{aircraft}``."""
+    """One aircraft's day, stored at ``units/{unit}/sheets/{date}:{aircraft}``."""
 
     model_config = ROW
 
