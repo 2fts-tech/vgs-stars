@@ -8,7 +8,7 @@ from datetime import UTC, date
 from itertools import batched
 from zoneinfo import ZoneInfo
 
-from google.cloud.firestore_v1 import FieldFilter
+from google.cloud.firestore_v1 import AsyncCollectionReference, FieldFilter
 from pydantic import ValidationError
 
 from app.config import (
@@ -17,7 +17,7 @@ from app.config import (
     LOG_TEMPLATES_COLLECTION,
     LOG_WEATHER_COLLECTION,
     ROSTER_TIMEZONE,
-    STARS_UNIT_MAP_COLLECTION,
+    UNITS_COLLECTION,
 )
 from app.models.logs import LogSheet, LogUnit, WeatherHour
 from app.services import database
@@ -30,25 +30,17 @@ _sheets: dict[str, tuple[float, list[LogSheet]]] = {}
 _locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
-def _stream(collection: str, unit: str, start: str = "", end: str = "~"):
-    """Read a unit's documents in date order.
+def _inside(unit: str, collection: str) -> AsyncCollectionReference:
+    """Find one of the collections kept inside a unit.
 
     Args:
-        collection: Collection name.
         unit: The unit's short name.
-        start: First ISO date wanted, or blank for the oldest.
-        end: Last ISO date wanted, or "~" for the newest.
+        collection: Collection name.
 
     Returns:
-        The stream of snapshots.
+        The collection, such as units/661vgs/sheets.
     """
-    col = database.get_collection(collection)
-    first, last = col.document(f"{unit}:{start}"), col.document(f"{unit}:{end}")
-    return (
-        col.where(filter=FieldFilter("__name__", ">=", first))
-        .where(filter=FieldFilter("__name__", "<=", last))
-        .stream()
-    )
+    return database.get_collection(f"{UNITS_COLLECTION}/{unit}/{collection}")
 
 
 async def get_unit(unit: str) -> LogUnit | None:
@@ -60,7 +52,7 @@ async def get_unit(unit: str) -> LogUnit | None:
     Returns:
         The unit's details, or None if we do not know it.
     """
-    doc = await database.get_collection(STARS_UNIT_MAP_COLLECTION).document(unit).get()
+    doc = await database.get_collection(UNITS_COLLECTION).document(unit).get()
     return LogUnit.model_validate(doc.to_dict()) if doc.exists else None
 
 
@@ -79,7 +71,7 @@ async def read_sheets(unit: str) -> list[LogSheet]:
             return sheets
 
         sheets = []
-        async for doc in _stream(LOG_SHEETS_COLLECTION, unit):
+        async for doc in _inside(unit, LOG_SHEETS_COLLECTION).stream():
             try:
                 sheets.append(LogSheet.model_validate(doc.to_dict()))
             except ValidationError as exc:
@@ -98,8 +90,8 @@ async def save_sheet(unit: str, sheet: LogSheet) -> None:
         unit: The unit's short name.
         sheet: The sheet to save.
     """
-    ref = database.get_collection(LOG_SHEETS_COLLECTION).document(
-        f"{unit}:{sheet.date.isoformat()}:{sheet.aircraft}"
+    ref = _inside(unit, LOG_SHEETS_COLLECTION).document(
+        f"{sheet.date.isoformat()}:{sheet.aircraft}"
     )
     async with _locks[unit]:
         # Forget the old rows first in case the save only looks like it failed
@@ -120,11 +112,13 @@ async def read_weather(unit: str, start: date, end: date) -> list[WeatherHour]:
     Returns:
         The hours, oldest first.
     """
+    col = _inside(unit, LOG_WEATHER_COLLECTION)
+    first, last = col.document(start.isoformat()), col.document(end.isoformat())
     return [
         WeatherHour.model_validate(hour)
-        async for doc in _stream(
-            LOG_WEATHER_COLLECTION, unit, start.isoformat(), end.isoformat()
-        )
+        async for doc in col.where(filter=FieldFilter("__name__", ">=", first))
+        .where(filter=FieldFilter("__name__", "<=", last))
+        .stream()
         for _, hour in sorted((doc.to_dict() or {}).items())
     ]
 
@@ -142,13 +136,13 @@ async def save_weather(unit: str, hours: list[WeatherHour]) -> None:
         key = hour.datetime.astimezone(UTC).isoformat()
         days[day][key] = hour.model_dump(mode="json")
 
-    col = database.get_collection(LOG_WEATHER_COLLECTION)
+    col = _inside(unit, LOG_WEATHER_COLLECTION)
     # Fifty days at a time because one giant save gets turned away
     for some_days in batched(days.items(), 50):
         batch = database.get_client().batch()
         for day, rows in some_days:
             # Merging keeps any hours we were not sent
-            batch.set(col.document(f"{unit}:{day}"), rows, merge=True)
+            batch.set(col.document(day), rows, merge=True)
         await batch.commit()
 
 
@@ -161,7 +155,7 @@ async def read_template(unit: str) -> bytes | None:
     Returns:
         The file, or None if it has never saved one.
     """
-    doc = await database.get_collection(LOG_TEMPLATES_COLLECTION).document(unit).get()
+    doc = await _inside(unit, LOG_TEMPLATES_COLLECTION).document("log_sheet").get()
     return (doc.to_dict() or {}).get("data")
 
 
@@ -172,5 +166,5 @@ async def save_template(unit: str, data: bytes) -> None:
         unit: The unit's short name.
         data: The file.
     """
-    ref = database.get_collection(LOG_TEMPLATES_COLLECTION).document(unit)
+    ref = _inside(unit, LOG_TEMPLATES_COLLECTION).document("log_sheet")
     await ref.set({"data": data})

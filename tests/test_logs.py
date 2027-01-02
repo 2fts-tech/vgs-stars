@@ -3,14 +3,16 @@
 # pylint: disable=redefined-outer-name
 
 import os
+from datetime import datetime
 from io import BytesIO
 from zipfile import ZipFile
 
 import pytest
 from google.cloud.firestore_v1.async_document import AsyncDocumentReference
 
-from app.config import LOG_SHEETS_COLLECTION, STARS_UNIT_MAP_COLLECTION
+from app.config import UNITS_COLLECTION
 from app.services import logs
+from scripts.copy_logs import build_sheets
 
 pytestmark = pytest.mark.skipif(
     "FIRESTORE_EMULATOR_HOST" not in os.environ,
@@ -46,7 +48,7 @@ def units(seed):
     # Nothing remembered from the last test
     logs._sheets.clear()  # pylint: disable=protected-access
     for unit in ("999vgs", "622vgs"):
-        seed.collection(STARS_UNIT_MAP_COLLECTION).document(unit).set(
+        seed.collection(UNITS_COLLECTION).document(unit).set(
             {"name": unit, "location": "Nowhere", "latitude": 1.5, "longitude": -2.5}
         )
     return seed
@@ -147,9 +149,7 @@ def test_a_save_that_only_looks_failed_still_shows(client, monkeypatch):
 def test_a_bad_record_does_not_hide_the_rest(client, units):
     """A stored sheet we cannot read is left out on its own."""
     client.put(SHEETS, json=SHEET)
-    units.collection(LOG_SHEETS_COLLECTION).document("999vgs:2026-06-21:ZE999").set(
-        {"date": "never"}
-    )
+    units.document("units/999vgs/sheets/2026-06-21:ZE999").set({"date": "never"})
     assert client.get(SHEETS).json() == {"sheets": [SHEET]}
 
 
@@ -198,3 +198,31 @@ def test_the_template_comes_back_as_it_went_in(client):
     for bad, code in ((b"hi", 400), (_workbook("x"), 400), (b"x" * 1_000_001, 413)):
         assert client.put(path, content=bad).status_code == code
     assert client.get(path).content == good
+
+
+def test_old_rows_become_one_sheet_a_day():
+    """Blank P1 and P2 become no and the later of two totals is kept."""
+    day = datetime(2026, 6, 20)
+    row = {
+        "Date": day,
+        "Aircraft": "ZE999",
+        "AircraftCommander": "Doe",
+        "SecondPilot": None,
+        "Duty": "GIF",
+        "TakeOffTime": datetime(2026, 6, 20, 4, 31),
+        "LandingTime": datetime(2026, 6, 20, 4, 37),
+        "FlightTime": 6,
+        "SPC": 1,
+        "PLF": False,
+        "P1": float("nan"),
+    }
+    totals = [
+        {"Date": day, "Aircraft": "ZE999", "Hours After": hours, "Launches After": 300}
+        for hours in (1200, 1100)
+    ]
+    (sheet,) = build_sheets([row], totals)
+    launch = {**LAUNCH, "p1": False, "aerotow": None}
+    assert sheet.model_dump(mode="json", by_alias=True) == {
+        **SHEET,
+        "launches": [launch],
+    }

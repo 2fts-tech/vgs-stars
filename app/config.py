@@ -119,11 +119,12 @@ if ROSTER_REMINDER_EVERY_DAYS < 1:
 ROSTER_COMMENT_MAX_LENGTH = 200
 
 # -- Flight logs ---------------------------------------------------------------
-LOG_SHEETS_COLLECTION = "log_sheets"
-LOG_WEATHER_COLLECTION = "log_weather"
-LOG_TEMPLATES_COLLECTION = "log_templates"
 # Details of each squadron by short name including its STARS number
-STARS_UNIT_MAP_COLLECTION = "stars_unit_map"
+UNITS_COLLECTION = "units"
+# These live inside each squadron such as units/661vgs/sheets
+LOG_SHEETS_COLLECTION = "sheets"
+LOG_WEATHER_COLLECTION = "weather"
+LOG_TEMPLATES_COLLECTION = "templates"
 # Read the sheets again after ten minutes in case something else changed them
 LOG_CACHE_SECONDS = 600
 LOG_TEMPLATE_MAX_BYTES = 1_000_000
