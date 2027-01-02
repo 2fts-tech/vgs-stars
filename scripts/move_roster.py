@@ -45,9 +45,11 @@ async def _copy(transaction, old, ref, save: bool) -> str:
         save: False for a dry run.
 
     Returns:
-        "copied", "same", "newer" if only the new one has moved on, or "clash" if
+        "copied", "same", "newer" if the new one was saved last, or "clash" if
         both changed.
     """
+    # Someone may have saved since we made the list so read it again
+    old = await old.reference.get(transaction=transaction)
     # The squadron is in the address now so the record can drop it
     data = {key: value for key, value in old.to_dict().items() if key != "squadronId"}
     new = await ref.get(transaction=transaction)
@@ -110,7 +112,8 @@ async def main() -> None:
         # A dry run straight after should find nothing left to copy
         done = await move(False)
         print("Checked:", {result: len(paths) for result, paths in done.items()})
-        if left := done.get("copied", []) + done.get("clash", []):
+        # Newer ones may be missing something from the old place
+        if left := [path for key in done if key != "same" for path in done[key]]:
             raise SystemExit("Look at these by hand: " + ", ".join(left))
 
 

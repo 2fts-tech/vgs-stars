@@ -48,6 +48,7 @@ ROSTER_CODES_COLLECTION = "roster_codes"
 ROSTER_SESSIONS_COLLECTION = "roster_sessions"
 ROSTER_CODE_REQUESTS_COLLECTION = "roster_code_requests"
 # The rest of the roster is kept beside the squadron's flight logs
+# TODO: Make this configurable for multiple squadrons.
 _ROSTER_HOME = "units/661vgs"
 ROSTER_MONTHS_COLLECTION = f"{_ROSTER_HOME}/roster_months"
 ROSTER_COURSES_COLLECTION = f"{_ROSTER_HOME}/roster_courses"

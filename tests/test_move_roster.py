@@ -11,7 +11,7 @@ from app.config import (
     ROSTER_CHANGES_COLLECTION,
     STARS_ORG_UNIT_ID,
 )
-from scripts.move_roster import move
+from scripts.move_roster import main, move
 
 pytestmark = pytest.mark.skipif(
     "FIRESTORE_EMULATOR_HOST" not in os.environ,
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_late_answers_follow_without_undoing_newer_ones(seed):
+def test_late_answers_follow_without_undoing_newer_ones(seed, monkeypatch):
     """A second go brings late changes and never overwrites anything newer."""
     old = seed.collection("roster_availability")
     new = seed.collection(ROSTER_AVAILABILITY_COLLECTION)
@@ -39,7 +39,12 @@ def test_late_answers_follow_without_undoing_newer_ones(seed):
             old.document(f"{STARS_ORG_UNIT_ID}:2026-11:{person}").update({"entries": 2})
         for person in ("newer", "both"):
             new.document(f"2026-11:{person}").update({"entries": 3})
-        return await move(save=True)
+        done = await move(save=True)
+        # Anything newer is named so nobody deletes the old one too soon
+        monkeypatch.setattr("sys.argv", ["move_roster", "--save"])
+        with pytest.raises(SystemExit, match="2026-11:newer"):
+            await main()
+        return done
 
     home = ROSTER_AVAILABILITY_COLLECTION
     assert asyncio.run(twice()) == {
