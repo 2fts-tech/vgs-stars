@@ -165,12 +165,7 @@ def test_freeze_date_decides_frozen(client, admin_auth, seed):
     assert thawed.json()["frozen"] is False
     assert thawed.json()["freezeAt"] == tomorrow
 
-    stored = (
-        seed.collection(ROSTER_MONTHS_COLLECTION)
-        .document(f"{STARS_ORG_UNIT_ID}:{MONTH}")
-        .get()
-        .to_dict()
-    )
+    stored = seed.collection(ROSTER_MONTHS_COLLECTION).document(MONTH).get().to_dict()
     assert "frozen" not in stored
 
 
@@ -254,9 +249,7 @@ def test_freeze_date_nowhere_near_the_month_is_400(client, admin_auth):
 def test_patch_dates_survives_a_cleared_dates_field(client, admin_auth, seed):
     """Emptying dates in the console must not wedge the month for good."""
     _create(client, admin_auth)
-    seed.collection(ROSTER_MONTHS_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:{MONTH}"
-    ).update({"dates": None})
+    seed.collection(ROSTER_MONTHS_COLLECTION).document(MONTH).update({"dates": None})
 
     response = client.patch(
         f"/roster/months/{MONTH}/dates",

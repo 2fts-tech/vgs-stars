@@ -61,11 +61,10 @@ class RosterSession(BaseModel):
 
 
 class RosterMonth(BaseModel):
-    """A month of flying dates, keyed in Firestore by ``{squadronId}:{month}``."""
+    """A month of flying dates, keyed in Firestore by ``{month}``."""
 
     model_config = DOCUMENT
 
-    squadron_id: str
     month: str = Field(..., description="Year and month, as 2026-11")
     dates: list[date] = Field(default_factory=list)
     freeze_at: date
@@ -76,11 +75,10 @@ class RosterMonth(BaseModel):
 
 
 class RosterCourse(BaseModel):
-    """A named run of flying dates, keyed by ``{squadronId}:{courseId}``."""
+    """A named run of flying dates, keyed by ``{courseId}``."""
 
     model_config = DOCUMENT
 
-    squadron_id: str
     course_id: str
     title: str
     dates: list[date] = Field(default_factory=list)
@@ -92,11 +90,10 @@ class RosterCourse(BaseModel):
 
 
 class RosterDay(BaseModel):
-    """The note boxes above one date, keyed by ``{squadronId}:{date}``."""
+    """The note boxes above one date, keyed by ``{date}``."""
 
     model_config = DOCUMENT
 
-    squadron_id: str
     date: date
     event: str | None = None
     accommodation: str | None = None
@@ -155,11 +152,10 @@ class RosterPending(BaseModel):
 
 
 class RosterAvailability(BaseModel):
-    """A person's month, keyed by ``{squadronId}:{month}:{personId}``."""
+    """A person's month, keyed by ``{month}:{personId}``."""
 
     model_config = DOCUMENT
 
-    squadron_id: str
     month: str = Field(..., description="Year and month, as 2026-11")
     person_id: str
     entries: dict[str, RosterEntry] = Field(
@@ -187,7 +183,6 @@ class RosterChange(BaseModel):
 
     model_config = DOCUMENT
 
-    squadron_id: str
     month: str
     person_id: str
     date: date

@@ -5,7 +5,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from app.config import ROSTER_MONTHS_COLLECTION, STARS_ORG_UNIT_ID
+from app.config import ROSTER_MONTHS_COLLECTION
 from tests.conftest import HEADERS, MEMBER_ID
 
 pytestmark = pytest.mark.skipif(
@@ -121,11 +121,8 @@ def test_a_locked_course_locks_the_date_on_an_open_month(
     client, seed, admin_auth, member_auth
 ):
     """Rule 12: the month is open, the course is not, so the change waits."""
-    seed.collection(ROSTER_MONTHS_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:{MONTH}"
-    ).set(
+    seed.collection(ROSTER_MONTHS_COLLECTION).document(MONTH).set(
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "month": MONTH,
             "dates": [SATURDAY, SUNDAY],
             "freezeAt": (date.today() + timedelta(days=30)).isoformat(),
@@ -186,6 +183,8 @@ def test_dates_freeze_and_remove_answer_as_the_spec_says(
     assert _send(client, "DELETE", base, admin_auth).status_code == 200
     assert client.get(base, headers=HEADERS).status_code == 404
     assert _send(client, "DELETE", base, admin_auth).status_code == 404
+    # Firestore breaks on names like this one so it must never get that far
+    assert client.get("/roster/courses/__x__", headers=HEADERS).status_code == 404
     assert client.get("/roster/courses", headers=HEADERS).json()["courses"] == []
     assert _answer(client, member_auth, "2027-07-31", "Y").status_code == 400
 

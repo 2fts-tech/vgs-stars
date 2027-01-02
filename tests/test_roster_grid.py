@@ -49,11 +49,8 @@ def _open_month(store, freeze_at: date) -> None:
         store: The synchronous Firestore client from ``seed``.
         freeze_at: The date the month freezes on.
     """
-    store.collection(ROSTER_MONTHS_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:{MONTH}"
-    ).set(
+    store.collection(ROSTER_MONTHS_COLLECTION).document(MONTH).set(
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "month": MONTH,
             "dates": [SATURDAY, SUNDAY],
             "freezeAt": freeze_at.isoformat(),
@@ -181,10 +178,9 @@ def test_a_leaver_who_never_answered_is_off_the_grid(client, admin_auth, open_mo
 def test_a_leaver_who_answered_only_other_dates_is_off_the_grid(client, open_month):
     """A leaver's answer elsewhere in the month does not put them on this grid."""
     open_month.collection(ROSTER_AVAILABILITY_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:{MONTH}:{MEMBER_ID}"
+        f"{MONTH}:{MEMBER_ID}"
     ).set(
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "month": MONTH,
             "personId": MEMBER_ID,
             "entries": {
@@ -708,7 +704,6 @@ def test_answers_saved_before_half_days_read_as_all_day(
     change = frozen_month.collection(ROSTER_CHANGES_COLLECTION).document("old")
     change.set(
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "month": MONTH,
             "personId": MEMBER_ID,
             "date": SATURDAY,
@@ -720,10 +715,9 @@ def test_answers_saved_before_half_days_read_as_all_day(
         }
     )
     frozen_month.collection(ROSTER_AVAILABILITY_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:{MONTH}:{MEMBER_ID}"
+        f"{MONTH}:{MEMBER_ID}"
     ).set(
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "month": MONTH,
             "personId": MEMBER_ID,
             "entries": {SATURDAY: {"status": "N", **stamp}},

@@ -7,13 +7,11 @@ from zoneinfo import ZoneInfo
 
 from google.api_core.exceptions import Conflict
 from google.cloud import firestore
-from google.cloud.firestore_v1 import FieldFilter
 
 from app.config import (
     ROSTER_FREEZE_DAYS,
     ROSTER_MONTHS_COLLECTION,
     ROSTER_TIMEZONE,
-    STARS_ORG_UNIT_ID,
 )
 from app.models.roster import RosterMonth
 from app.services import database
@@ -98,18 +96,6 @@ def outside_month(start: date, days: list[date]) -> list[date]:
     return [day for day in days if owner_month(day) != f"{start:%Y-%m}"]
 
 
-def _key(month: str) -> str:
-    """Build the document id for a month in the current squadron.
-
-    Args:
-        month: Year and month, as 2026-11.
-
-    Returns:
-        Document id of the form ``{squadronId}:{month}``.
-    """
-    return f"{STARS_ORG_UNIT_ID}:{month}"
-
-
 def _weekends(start: date) -> list[date]:
     """List every Saturday and Sunday on a month's grid.
 
@@ -154,14 +140,13 @@ async def create_month(month: str) -> RosterMonth:
     """
     start = parse_month(month)
     record = RosterMonth(
-        squadron_id=STARS_ORG_UNIT_ID,
         month=month,
         dates=_weekends(start),
         freeze_at=start - timedelta(days=ROSTER_FREEZE_DAYS),
         opened_at=datetime.now(UTC),
     )
 
-    ref = database.get_collection(ROSTER_MONTHS_COLLECTION).document(_key(month))
+    ref = database.get_collection(ROSTER_MONTHS_COLLECTION).document(month)
     try:
         # create() fails if the document exists, so two admins cannot both win.
         await ref.create(record.model_dump(by_alias=True, mode="json"))
@@ -194,7 +179,7 @@ async def get_month(month: str) -> RosterMonth | None:
         The month, or None if it has not been created or was removed.
     """
     col = database.get_collection(ROSTER_MONTHS_COLLECTION)
-    return _live((await col.document(_key(month)).get()).to_dict())
+    return _live((await col.document(month).get()).to_dict())
 
 
 async def list_months() -> list[str]:
@@ -204,10 +189,8 @@ async def list_months() -> list[str]:
         Months as 2026-11, for the back and forward arrows.
     """
     col = database.get_collection(ROSTER_MONTHS_COLLECTION)
-    # ponytail: equality filter only, so the automatic single-field index serves it.
-    query = col.where(filter=FieldFilter("squadronId", "==", STARS_ORG_UNIT_ID))
     months = [
-        record.month async for doc in query.stream() if (record := _live(doc.to_dict()))
+        record.month async for doc in col.stream() if (record := _live(doc.to_dict()))
     ]
     return sorted(months, reverse=True)
 
@@ -222,7 +205,7 @@ async def get_months(months: set[str]) -> list[RosterMonth]:
         Those that exist and were not removed, in no particular order.
     """
     col = database.get_collection(ROSTER_MONTHS_COLLECTION)
-    refs = [col.document(_key(month)) for month in months]
+    refs = [col.document(month) for month in months]
     if not refs:
         return []
 
@@ -279,7 +262,7 @@ async def patch_dates(
     Returns:
         The updated month, or None if there is no such month.
     """
-    ref = database.get_collection(ROSTER_MONTHS_COLLECTION).document(_key(month))
+    ref = database.get_collection(ROSTER_MONTHS_COLLECTION).document(month)
     record = await update_dates(ref, add, remove)
     if record is None:
         return None
@@ -299,7 +282,7 @@ async def set_freeze(month: str, freeze_at: date) -> RosterMonth | None:
     if await get_month(month) is None:
         return None
     col = database.get_collection(ROSTER_MONTHS_COLLECTION)
-    await col.document(_key(month)).update({"freezeAt": freeze_at.isoformat()})
+    await col.document(month).update({"freezeAt": freeze_at.isoformat()})
     return await get_month(month)
 
 
@@ -316,7 +299,7 @@ async def remove_month(month: str, removed_by: str) -> bool:
     if await get_month(month) is None:
         return False
     col = database.get_collection(ROSTER_MONTHS_COLLECTION)
-    await col.document(_key(month)).update(
+    await col.document(month).update(
         {"removedBy": removed_by, "removedAt": datetime.now(UTC).isoformat()}
     )
     return True
