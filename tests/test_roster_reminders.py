@@ -53,11 +53,8 @@ def freeze_in(seed, mocker):
         "updatedByName": ADMIN_NAME,
         "updatedAt": "2027-01-01T00:00:00+00:00",
     }
-    seed.collection(ROSTER_AVAILABILITY_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:{MONTH}:{ADMIN_ID}"
-    ).set(
+    seed.collection(ROSTER_AVAILABILITY_COLLECTION).document(f"{MONTH}:{ADMIN_ID}").set(
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "month": MONTH,
             "personId": ADMIN_ID,
             "entries": {day: entry for day in DATES},
@@ -66,11 +63,8 @@ def freeze_in(seed, mocker):
     )
 
     def _open(days_left: int) -> None:
-        seed.collection(ROSTER_MONTHS_COLLECTION).document(
-            f"{STARS_ORG_UNIT_ID}:{MONTH}"
-        ).set(
+        seed.collection(ROSTER_MONTHS_COLLECTION).document(MONTH).set(
             {
-                "squadronId": STARS_ORG_UNIT_ID,
                 "month": MONTH,
                 "dates": DATES,
                 "freezeAt": (TODAY + timedelta(days=days_left)).isoformat(),
@@ -153,11 +147,8 @@ def test_a_month_already_frozen_is_left_alone(client, freeze_in, batch):
 def test_two_open_months_send_one_email_each(client, seed, freeze_in, batch):
     """Several open months must never multiply the emails a person gets."""
     freeze_in(6)
-    seed.collection(ROSTER_MONTHS_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:2027-04"
-    ).set(
+    seed.collection(ROSTER_MONTHS_COLLECTION).document("2027-04").set(
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "month": "2027-04",
             "dates": ["2027-04-03"],
             "freezeAt": (TODAY + timedelta(days=30)).isoformat(),
@@ -179,11 +170,8 @@ def test_two_open_months_send_one_email_each(client, seed, freeze_in, batch):
 def test_a_course_freeze_day_emails_the_admins(client, seed, freeze_in, batch):
     """A course gets the same freeze-day summary as a month."""
     freeze_in(-3)
-    seed.collection(ROSTER_COURSES_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:spring"
-    ).set(
+    seed.collection(ROSTER_COURSES_COLLECTION).document("spring").set(
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "courseId": "spring",
             "title": "Spring course",
             "dates": ["2027-03-20"],
@@ -204,11 +192,8 @@ def test_a_course_freeze_day_emails_the_admins(client, seed, freeze_in, batch):
 def test_a_course_skips_dates_its_month_has_frozen(client, seed, freeze_in, batch):
     """A date the month froze needs an admin, so the course must not chase it."""
     freeze_in(-3)
-    seed.collection(ROSTER_COURSES_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:spring"
-    ).set(
+    seed.collection(ROSTER_COURSES_COLLECTION).document("spring").set(
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "courseId": "spring",
             "title": "Spring course",
             "dates": [DATES[0], "2027-04-17"],
@@ -228,10 +213,9 @@ def test_a_change_awaiting_an_admin_counts_as_answered(client, seed, freeze_in, 
     freeze_in(0)
     pending = {"changeId": "c1", "toStatus": "TBC"}
     seed.collection(ROSTER_AVAILABILITY_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:{MONTH}:{MEMBER_ID}"
+        f"{MONTH}:{MEMBER_ID}"
     ).set(
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "month": MONTH,
             "personId": MEMBER_ID,
             "entries": {},
@@ -318,9 +302,9 @@ def test_reminders_count_from_the_newest_opening(
     freeze_in(10)
     # Open a day late so the old reminder days would get this wrong
     opened = TODAY + timedelta(days=1)
-    seed.collection(ROSTER_MONTHS_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:{MONTH}"
-    ).update({"openedAt": f"{opened}T10:00:00+00:00"})
+    seed.collection(ROSTER_MONTHS_COLLECTION).document(MONTH).update(
+        {"openedAt": f"{opened}T10:00:00+00:00"}
+    )
     mocker.patch.object(
         roster_months, "uk_today", return_value=opened + timedelta(days=days_later)
     )
@@ -341,10 +325,9 @@ def test_a_tbc_check_in_emails_once_on_its_day(client, seed, freeze_in, batch, m
         "updatedAt": "2027-01-01T00:00:00+00:00",
     }
     seed.collection(ROSTER_AVAILABILITY_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:{MONTH}:{MEMBER_ID}"
+        f"{MONTH}:{MEMBER_ID}"
     ).set(
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "month": MONTH,
             "personId": MEMBER_ID,
             "entries": {day: entry for day in DATES},
@@ -381,10 +364,9 @@ def _say(seed, person_id: str, answers: dict[str, str]) -> None:
     """
     month = next(iter(answers))[:7]
     seed.collection(ROSTER_AVAILABILITY_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:{month}:{person_id}"
+        f"{month}:{person_id}"
     ).set(
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "month": month,
             "personId": person_id,
             "entries": {

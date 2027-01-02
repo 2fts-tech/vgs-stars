@@ -85,7 +85,6 @@ def _change():
     """Build a roster change an admin turned down."""
     return RosterChange.model_validate(
         {
-            "squadronId": "sq",
             "month": "2026-12",
             "personId": "p1",
             "date": date(2026, 12, 20),

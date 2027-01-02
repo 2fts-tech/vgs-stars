@@ -10,7 +10,6 @@ from app.config import (
     ROSTER_AVAILABILITY_COLLECTION,
     ROSTER_CHANGES_COLLECTION,
     ROSTER_HISTORY_DAYS,
-    STARS_ORG_UNIT_ID,
 )
 from app.models.roster import (
     ChangeState,
@@ -51,10 +50,10 @@ def _key(month: str, person_id: str) -> str:
         person_id: STARS person identifier.
 
     Returns:
-        Document id of the form ``{squadronId}:{month}:{personId}``.
+        Document id of the form ``{month}:{personId}``.
     """
     # Quoting keeps an id like "a/b" one path segment instead of a 500.
-    return f"{STARS_ORG_UNIT_ID}:{month}:{quote(person_id, safe='')}"
+    return f"{month}:{quote(person_id, safe='')}"
 
 
 def _dump(model) -> dict:
@@ -123,7 +122,6 @@ def _write_entry(
     transaction.set(
         ref,
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "month": month,
             "personId": person_id,
             "entries": {day: _dump(entry)},
@@ -180,7 +178,6 @@ async def save(
     def change(state: ChangeState, current: RosterEntry | None) -> RosterChange:
         """Record this write in the change log, with the answer it replaces."""
         return RosterChange(
-            squadron_id=STARS_ORG_UNIT_ID,
             month=month,
             person_id=person_id,
             date=date.fromisoformat(day),
@@ -448,9 +445,7 @@ async def list_changes(
     Returns:
         Each change with its id.
     """
-    query = database.get_collection(ROSTER_CHANGES_COLLECTION).where(
-        filter=FieldFilter("squadronId", "==", STARS_ORG_UNIT_ID)
-    )
+    query = database.get_collection(ROSTER_CHANGES_COLLECTION)
     if state is not None:
         query = query.where(filter=FieldFilter("state", "==", state.value))
     if notified is not None:

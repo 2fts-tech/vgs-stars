@@ -10,7 +10,6 @@ import pytest
 from app.config import (
     ROSTER_DAY_EDITS_COLLECTION,
     ROSTER_MONTHS_COLLECTION,
-    STARS_ORG_UNIT_ID,
 )
 from tests.conftest import ADMIN_NAME, HEADERS
 
@@ -26,11 +25,8 @@ SATURDAY = "2027-03-06"
 @pytest.fixture
 def open_month(seed):
     """A month with one Saturday on it, well clear of its freeze date."""
-    seed.collection(ROSTER_MONTHS_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:{MONTH}"
-    ).set(
+    seed.collection(ROSTER_MONTHS_COLLECTION).document(MONTH).set(
         {
-            "squadronId": STARS_ORG_UNIT_ID,
             "month": MONTH,
             "dates": [SATURDAY],
             "freezeAt": (date.today() + timedelta(days=30)).isoformat(),

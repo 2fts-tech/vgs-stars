@@ -1,11 +1,8 @@
 """Courses for the roster: named runs of flying dates that can cross a month end."""
 
 from datetime import UTC, date, datetime, timedelta
-from urllib.parse import quote
 
-from google.cloud.firestore_v1 import FieldFilter
-
-from app.config import ROSTER_COURSES_COLLECTION, ROSTER_FREEZE_DAYS, STARS_ORG_UNIT_ID
+from app.config import ROSTER_COURSES_COLLECTION, ROSTER_FREEZE_DAYS
 from app.models.roster import RosterCourse
 from app.services import database, roster_months
 
@@ -17,12 +14,9 @@ def _ref(course_id: str):
         course_id: The course's id.
 
     Returns:
-        The document reference, keyed ``{squadronId}:{courseId}``.
+        The document reference.
     """
-    # Quoting keeps an id like "a/b" one path segment instead of a 500.
-    return database.get_collection(ROSTER_COURSES_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:{quote(course_id, safe='')}"
-    )
+    return database.get_collection(ROSTER_COURSES_COLLECTION).document(course_id)
 
 
 def _live(data: dict | None) -> RosterCourse | None:
@@ -53,7 +47,6 @@ async def create_course(title: str, dates: list[date]) -> RosterCourse:
     course_id = database.get_collection(ROSTER_COURSES_COLLECTION).document().id
     days = sorted(set(dates))
     record = RosterCourse(
-        squadron_id=STARS_ORG_UNIT_ID,
         course_id=course_id,
         title=title,
         dates=days,
@@ -73,6 +66,9 @@ async def get_course(course_id: str) -> RosterCourse | None:
     Returns:
         The course, or None if it does not exist or was removed.
     """
+    # Our course ids are only letters and numbers so anything else is made up
+    if not course_id.isalnum():
+        return None
     return _live((await _ref(course_id).get()).to_dict())
 
 
@@ -82,13 +78,9 @@ async def list_courses() -> list[RosterCourse]:
     Returns:
         The courses, by first date.
     """
-    query = database.get_collection(ROSTER_COURSES_COLLECTION).where(
-        filter=FieldFilter("squadronId", "==", STARS_ORG_UNIT_ID)
-    )
+    col = database.get_collection(ROSTER_COURSES_COLLECTION)
     # Reads every course; filter by last date if there are ever hundreds.
-    courses = [
-        course async for doc in query.stream() if (course := _live(doc.to_dict()))
-    ]
+    courses = [course async for doc in col.stream() if (course := _live(doc.to_dict()))]
     return sorted(courses, key=lambda course: course.dates[:1])
 
 
@@ -158,5 +150,5 @@ async def lock_dates(dates: list[date]) -> dict[date, date]:
     locks: dict[date, date] = {}
     for grid in [*months, *await list_courses()]:
         for day in wanted.intersection(grid.dates):
-            locks[day] = min(locks.get(day, grid.freeze_at), grid.freeze_at)
+            locks[day] = min(locks.setdefault(day, grid.freeze_at), grid.freeze_at)
     return locks

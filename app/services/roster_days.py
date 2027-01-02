@@ -8,7 +8,6 @@ from app.config import (
     ROSTER_DAY_EDITS_COLLECTION,
     ROSTER_DAYS_COLLECTION,
     ROSTER_HISTORY_DAYS,
-    STARS_ORG_UNIT_ID,
 )
 from app.models.roster import RosterDay
 from app.services import database
@@ -21,11 +20,9 @@ def _ref(day: date):
         day: The flying date.
 
     Returns:
-        The document reference, keyed ``{squadronId}:{date}``.
+        The document reference, keyed ``{date}``.
     """
-    return database.get_collection(ROSTER_DAYS_COLLECTION).document(
-        f"{STARS_ORG_UNIT_ID}:{day.isoformat()}"
-    )
+    return database.get_collection(ROSTER_DAYS_COLLECTION).document(day.isoformat())
 
 
 async def save(
@@ -59,7 +56,6 @@ async def save(
 
         now = datetime.now(UTC)
         stamp = {
-            "squadronId": STARS_ORG_UNIT_ID,
             "date": day.isoformat(),
             "updatedBy": updated_by,
             "updatedByName": updated_by_name,
